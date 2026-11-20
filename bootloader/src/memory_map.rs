@@ -1,7 +1,7 @@
 use core::ffi::c_void;
 
 use busyos::{
-    arch::generic::paging::PhysicalAddress, kernel::bootinfo::Bootinfo, utils::range_tree::Range,
+    arch::generic::paging::PhysicalAddress, kernel::bootinfo::Bootinfo, mem::range_tree::Range,
 };
 use uefi::{
     boot::{MemoryType, PAGE_SIZE},

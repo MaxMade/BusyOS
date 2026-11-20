@@ -8,7 +8,7 @@ use crate::arch::generic::paging::{PhysicalAddress, VirtualAddress};
 use crate::driver::framebuffer::{
     Configuration as FramebufferConfiguration, Format as FramebufferFormat,
 };
-use crate::utils::range_tree::Range;
+use crate::mem::range_tree::Range;
 
 /// Pages the bootloader reserves below 1 MiB for starting the other cores.
 ///

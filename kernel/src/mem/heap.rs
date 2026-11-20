@@ -40,11 +40,11 @@ use crate::{
         locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
         ticketlock::{MemoryManagementTicketlock, Ticketlock},
     },
+    mem::allocator::{Allocator, Error},
     mem::{
         buddy_allocator::BuddyAllocator,
         page_frames::{PAGE_FRAMES, PageFrames},
     },
-    utils::allocator::{Allocator, Error},
 };
 
 /// Size of the pool the heap starts out on.

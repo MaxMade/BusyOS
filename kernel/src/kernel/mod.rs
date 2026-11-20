@@ -18,6 +18,7 @@ pub mod locking;
 pub mod mpsc;
 pub mod printk;
 pub mod prologue_lock;
+pub mod rbtree;
 pub mod spinlock;
 pub mod spsc;
 pub mod ticketlock;

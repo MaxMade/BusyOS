@@ -34,8 +34,8 @@ use crate::{
         locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken, ThreadLevelID},
         ticketlock::{ThreadTicketlock, Ticketlock},
     },
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// The largest value a segment limit can hold — it is a 20-bit field.

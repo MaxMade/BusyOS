@@ -8,7 +8,7 @@
 //! another one is named, which is what `BTreeSet<T>` resolves to.
 //!
 //! The set itself is [`RbTreeSet`], which the kernel already has, over an
-//! [`RbTree`](crate::utils::rbtree::RbTree) whose values are all `()`: this
+//! [`RbTree`](crate::kernel::rbtree::RbTree) whose values are all `()`: this
 //! module reuses it and only pins down the lock level and the allocator, adds
 //! the [`new`](BTreeSet::new) that needs no allocator argument, and gives the
 //! type the name a reader looks for. As with
@@ -32,14 +32,14 @@ use core::cmp::Ordering;
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
-    mem::heap::Heap,
-    utils::{
+    kernel::rbtree::set::RbTreeSet,
+    mem::{
         allocator::{Allocator, Error},
-        rbtree::set::RbTreeSet,
+        heap::Heap,
     },
 };
 
-pub use crate::utils::rbtree::set::SetIter as Iter;
+pub use crate::kernel::rbtree::set::SetIter as Iter;
 
 /// An ordered set of `T`, backed by an [`RbTreeSet`].
 ///

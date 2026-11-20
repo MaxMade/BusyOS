@@ -34,14 +34,14 @@ use core::cmp::Ordering;
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
-    mem::heap::Heap,
-    utils::{
+    kernel::rbtree::RbTree,
+    mem::{
         allocator::{Allocator, Error},
-        rbtree::RbTree,
+        heap::Heap,
     },
 };
 
-pub use crate::utils::rbtree::{Iter, IterMut};
+pub use crate::kernel::rbtree::{Iter, IterMut};
 
 /// An ordered map from `K` to `V`, backed by an [`RbTree`].
 ///

@@ -20,7 +20,7 @@
 //! needs no token — dropping such a handle implicitly is therefore fine. The
 //! last handle, though, would have to free the allocation, so dropping it
 //! implicitly panics instead of leaking, in the same way a non-empty
-//! [`RbTree`](crate::utils::rbtree::RbTree) does. Give up every handle with
+//! [`RbTree`](crate::kernel::rbtree::RbTree) does. Give up every handle with
 //! [`release`](Arc::release) and this never comes up.
 //!
 //! # What is not here
@@ -43,8 +43,8 @@ use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering, fence};
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// Upper bound on the strong count.

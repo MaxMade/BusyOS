@@ -29,7 +29,7 @@
 //! vector that still holds elements *or* a block has to be given to
 //! [`clear`](Vec::clear) before it goes out of scope, and dropping one that was
 //! not panics rather than leaking the block. Note the difference to
-//! [`RbTree`](crate::utils::rbtree::RbTree) and
+//! [`RbTree`](crate::kernel::rbtree::RbTree) and
 //! [`LinkedList`](crate::kernel::linked_list::LinkedList), which only hold
 //! memory while they hold elements: an *empty* `Vec` with capacity left over —
 //! after [`truncate`](Vec::truncate), [`pop`](Vec::pop) or
@@ -51,8 +51,8 @@ use core::slice;
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// Number of elements the first allocation holds.

@@ -16,13 +16,13 @@
 //! - `Length`: the type used for sizes (e.g. `u64`, `usize`).
 
 use crate::arch::generic::paging::{PhysicalAddress, VirtualAddress};
-use crate::utils::allocator::{Allocator, Error as AllocatorError};
+use crate::mem::allocator::{Allocator, Error as AllocatorError};
 use core::cmp::Ordering;
 use core::fmt::{Debug, Display, Pointer};
 use core::ops::{Add, Sub};
 
 use crate::kernel::locking::{CanAcquire, LockId, PreviousToken};
-use crate::utils::rbtree::set::RbTreeSet;
+use crate::kernel::rbtree::set::RbTreeSet;
 
 /// A half-open interval `[base, base + length[`.
 ///

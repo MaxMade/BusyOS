@@ -41,8 +41,8 @@ use crate::{
         hashmap::{DefaultHashBuilder, HashMap},
         locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
     },
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// An unordered set of `T`, backed by a [`HashMap`].

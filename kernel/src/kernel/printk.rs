@@ -111,8 +111,8 @@ use crate::{
     arch::{CPU, generic::cpu::CPU as _},
     driver::console::{ConsoleOutput, ConsoleOutputDriver, Consoles},
     kernel::locking::{CanAcquire, DriverLevelID, LockId, MemoryManagementLevelID, PreviousToken},
+    mem::allocator::Allocator,
     mem::heap::Heap,
-    utils::allocator::Allocator,
 };
 
 /// The link field of one stack element.

@@ -13,7 +13,7 @@ use core::ptr::NonNull;
 use core::{mem, ptr};
 
 use crate::kernel::locking::{CanAcquire, LockId, PreviousToken};
-use crate::utils::allocator::{Allocator, Error as AllocatorError};
+use crate::mem::allocator::{Allocator, Error as AllocatorError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Color {
@@ -1311,7 +1311,7 @@ pub mod set {
     //! An ordered set backed by a red-black tree.
     //!
     //! [`RbTreeSet`] mirrors the standard library's `BTreeSet` API for `no_std`
-    //! environments, wrapping [`RbTree<T, (), ID, A>`](crate::utils::rbtree::RbTree) so
+    //! environments, wrapping [`RbTree<T, (), ID, A>`](crate::kernel::rbtree::RbTree) so
     //! that every element is its own key and the value is always `()`.
     //!
     //! # Complexity
@@ -1344,8 +1344,8 @@ pub mod set {
     use core::cmp::Ordering;
 
     use crate::kernel::locking::{CanAcquire, LockId, PreviousToken};
-    use crate::utils::allocator::{Allocator, Error as AllocatorError};
-    use crate::utils::rbtree::{Iter as TreeIter, RbTree};
+    use crate::kernel::rbtree::{Iter as TreeIter, RbTree};
+    use crate::mem::allocator::{Allocator, Error as AllocatorError};
 
     /// An ordered set backed by an [`RbTree`].
     ///

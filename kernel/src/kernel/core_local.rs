@@ -36,7 +36,7 @@ use crate::kernel::locking::{MemoryManagementLevelID, PreviousToken};
 use crate::kernel::mpsc::MPSC;
 use crate::kernel::spsc::SPSC;
 use crate::kernel::vec::Vec;
-use crate::utils::allocator::Allocator;
+use crate::mem::allocator::Allocator;
 
 // Defined by the kernel's linker script only. The bootloader links this crate
 // as a library, and the host tests build it for the host, both with neither

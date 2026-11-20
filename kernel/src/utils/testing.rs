@@ -4,7 +4,7 @@ use core::{alloc::Layout, ptr::NonNull};
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
-    utils::allocator::{Allocator, Error as AllocatorError},
+    mem::allocator::{Allocator, Error as AllocatorError},
 };
 
 /// Heap-backed allocator for testing using the token system.

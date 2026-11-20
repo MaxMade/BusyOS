@@ -85,7 +85,7 @@ use crate::{
         ticketlock::{MemoryTicketlock, Ticketlock},
     },
     mem::buddy_allocator::{BuddyAllocator, Error as BuddyAllocatorError},
-    utils::range_tree::Range,
+    mem::range_tree::Range,
 };
 
 /// Bytes of `.bss` reserved for early page frames: 1024 regular pages.

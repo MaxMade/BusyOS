@@ -84,8 +84,8 @@ use crate::{
     },
     kernel::compiler::likely::{likely, unlikely},
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// Minimum alignment of a [`Node`]. Has to match its `repr(align)`.
