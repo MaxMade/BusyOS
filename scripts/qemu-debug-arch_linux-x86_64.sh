@@ -33,6 +33,12 @@ cp -- "$SCRIPT_DIR/../target/x86_64-unknown-uefi/debug/busyos-bootloader.efi" "$
 # Prepare BUSYOS
 cp -- "$SCRIPT_DIR/../target/x86_64-unknown-none/debug/busyos" "$BOOT_DIR/busyos.elf"
 
+# Optional initrd: INITRD=path/to/initrd.img ./scripts/qemu-debug-x86_64.sh
+INITRD="${INITRD:-}"
+if [ -n "$INITRD" ]; then
+  cp -- "$INITRD" "$BOOT_DIR/initrd.img"
+fi
+
 # Start tmux with QEMU+GDB
 tmux new-session -d -s busyos
 tmux send-keys -t busyos:0.0 "qemu-system-x86_64 -cpu max,+pdpe1gb -smp $CPU_NUM -m 2G \

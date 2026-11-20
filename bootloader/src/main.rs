@@ -4,6 +4,7 @@
 pub mod arch;
 pub mod elf_loader;
 pub mod gop;
+pub mod initrd;
 pub mod memory_map;
 pub mod paging;
 
@@ -18,6 +19,9 @@ use crate::arch::generic::handover::HandOver;
 
 /// Path to the kernel ELF on the ESP, relative to the volume root.
 pub const KERNEL_PATH: &str = r"\EFI\BOOT\busyos.elf";
+
+/// Path to the optional initrd on the ESP, relative to the volume root.
+pub const INITRD_PATH: &str = r"\EFI\BOOT\initrd.img";
 
 #[entry]
 fn main() -> Status {
@@ -36,6 +40,16 @@ fn main() -> Status {
     let handle = uefi::boot::image_handle();
     let kernel_elf = elf_loader::ELF::read(KERNEL_PATH, handle);
     let bootinfo = kernel_elf.load();
+
+    // Load the initrd, if the ESP provides one
+    match initrd::load(INITRD_PATH, handle) {
+        Some((start, size)) => {
+            println!("Loaded initrd ({} bytes)", size);
+            bootinfo.initrd_start = start;
+            bootinfo.initrd_size = size;
+        }
+        None => println!("No initrd found, continuing without"),
+    }
 
     // Check and active extensions
     arch::Features::activate();
