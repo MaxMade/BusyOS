@@ -20,6 +20,7 @@
 //!
 //! [`Drop::drop`] cannot be handed a token, so it cannot free the allocation.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::borrow::{Borrow, BorrowMut};
 use core::fmt;
@@ -98,7 +99,7 @@ impl<T> Box<T, Heap> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_new<Token>(value: T, token: Token) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_new<Token>(value: T, token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -122,26 +123,19 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Box<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_new_in<Token>(
-        value: T,
-        alloc: A,
-        token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_new_in<Token>(value: T, alloc: A, token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         let layout = Layout::new::<T>();
 
-        let (ptr, token) = match alloc.allocate(layout, token) {
-            Ok((ptr, token)) => (ptr.cast::<T>(), token),
-            Err(error) => return Err(error),
-        };
+        let (ptr, token) = alloc.allocate(layout, token).map(|ptr| ptr.cast::<T>())?;
 
         // SAFETY: `ptr` is freshly allocated, sized and aligned for a `T`, and
         // owned by this call alone, so writing initialises it exactly once.
         unsafe { ptr.as_ptr().write(value) };
 
-        Ok((
+        TResult::Ok((
             Self {
                 ptr,
                 alloc,
@@ -313,9 +307,7 @@ mod tests {
     /// `Box<T>` has to resolve to the kernel heap without naming it. Never
     /// called — this only has to compile.
     #[allow(dead_code)]
-    fn default_allocator_is_the_heap<Token>(
-        token: Token,
-    ) -> Result<(Box<u32>, Token), (Error, Token)>
+    fn default_allocator_is_the_heap<Token>(token: Token) -> TResult<Token, Box<u32>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -328,8 +320,8 @@ mod tests {
     macro_rules! new_box {
         ($value:expr, $token:expr) => {
             match Box::try_new_in($value, HeapAllocator, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_new_in() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_new_in() returned an allocation error"),
             }
         };
     }

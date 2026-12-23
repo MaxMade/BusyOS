@@ -11,6 +11,7 @@
 //! APIC timer, and [`PIT::try_wait`] spins for its whole duration: no
 //! interrupt is involved and nothing is descheduled.
 
+use crate::kernel::tresult::TResult;
 use bitfield_struct::bitfield;
 
 use crate::{
@@ -232,12 +233,12 @@ impl PIT {
     ///
     /// [`Errno::EINVAL`] if `ms` is so large that the tick count it stands
     /// for overflows a `usize`, which takes a duration of several centuries.
-    pub fn try_wait<Token>(ms: MilliSeconds, token: Token) -> Result<Token, (Errno, Token)>
+    pub fn try_wait<Token>(ms: MilliSeconds, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let Some(ticks) = Self::ticks(ms) else {
-            return Err((Errno::EINVAL, token));
+            return TResult::Err((Errno::EINVAL, token));
         };
 
         let (mut pit, token) = CHIP.acquire(token);
@@ -251,7 +252,7 @@ impl PIT {
             remaining -= count;
         }
 
-        Ok(pit.release(token))
+        TResult::Ok(((), pit.release(token)))
     }
 
     /// The number of input ticks `ms` amounts to, or [`None`] if that count

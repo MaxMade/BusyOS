@@ -66,6 +66,7 @@
 //! physical memory — on the way in and out, which is also why none of it works
 //! before the kernel's own page tables are active.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::ffi::c_void;
 use core::ptr::NonNull;
@@ -119,9 +120,7 @@ static EARLY_PAGE_FRAMES: MemorySpinlock<EarlyPageFrames> = MemorySpinlock::new(
 );
 
 impl PageFrameAllocator for EarlyPageFrames {
-    fn allocate<Token>(
-        token: Token,
-    ) -> Result<(PhysicalAddress<c_void>, Token), (PagingError, Token)>
+    fn allocate<Token>(token: Token) -> TResult<Token, PhysicalAddress<c_void>, PagingError>
     where
         Token: CanAcquire<level::Memory> + PreviousToken,
     {
@@ -134,12 +133,12 @@ impl PageFrameAllocator for EarlyPageFrames {
         let token = early_page_frames.release(token);
 
         if offset >= EARLY_PAGE_FRAMES_SIZE {
-            return Err((PagingError::OutOfMemory, token));
+            return TResult::Err((PagingError::OutOfMemory, token));
         }
 
         let phys_addr = PhysicalAddress::new((addr + offset - phys_virt_shift) as _);
 
-        Ok((phys_addr, token))
+        TResult::Ok((phys_addr, token))
     }
 
     unsafe fn deallocate<Token>(phys_addr: PhysicalAddress<c_void>, _: Token) -> Token
@@ -250,10 +249,10 @@ impl PageFrames {
                 // SAFETY: the frame has just been taken out of the early
                 // allocator, which never hands the same one out twice and
                 // cannot take it back, so nothing else holds it.
-                Ok((phys_addr, t)) => {
+                TResult::Ok((phys_addr, t)) => {
                     token = unsafe { <PageFrames as PageFrameAllocator>::deallocate(phys_addr, t) };
                 }
-                Err((_, token)) => return token,
+                TResult::Err((_, token)) => return token,
             }
         }
     }
@@ -657,9 +656,7 @@ pub static PAGE_FRAMES: MemoryTicketlock<PageFrames> =
     MemoryTicketlock::new(Ticketlock::new(), PageFrames::new());
 
 impl PageFrameAllocator for PageFrames {
-    fn allocate<Token>(
-        token: Token,
-    ) -> Result<(PhysicalAddress<c_void>, Token), (PagingError, Token)>
+    fn allocate<Token>(token: Token) -> TResult<Token, PhysicalAddress<c_void>, PagingError>
     where
         Token: CanAcquire<level::Memory> + PreviousToken,
     {
@@ -668,11 +665,11 @@ impl PageFrameAllocator for PageFrames {
         match page_frames.allocate(PageSize::Regular, 1) {
             Ok(physical_page_range) => {
                 let token = page_frames.release(token);
-                Ok((physical_page_range.start.cast(), token))
+                TResult::Ok((physical_page_range.start.cast(), token))
             }
             Err(BuddyAllocatorError::OutOfMemory) => {
                 let token = page_frames.release(token);
-                Err((PagingError::OutOfMemory, token))
+                TResult::Err((PagingError::OutOfMemory, token))
             }
         }
     }

@@ -6,6 +6,7 @@
 //! sorting off the kernel's stack, and leaves the kernel a table that never
 //! changes, so looking a symbol up takes no lock and works on the panic path.
 
+use crate::kernel::tresult::TResult;
 use core::ffi::c_void;
 use core::slice;
 use core::str;
@@ -51,13 +52,13 @@ impl KSymbols {
     pub fn lookup<Token>(
         addr: VirtualAddress<c_void>,
         token: Token,
-    ) -> Result<(&'static str, usize, Token), Token>
+    ) -> TResult<Token, (&'static str, usize), ()>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         match Self::emergency_lookup(addr) {
-            Some((name, offset)) => Ok((name, offset, token)),
-            None => Err(token),
+            Some(symbol) => TResult::Ok((symbol, token)),
+            None => TResult::Err(((), token)),
         }
     }
 
@@ -153,7 +154,7 @@ impl Module for KSymbols {
     /// # Panics
     ///
     /// If the driver cannot be allocated or registered.
-    fn init<Token>(token: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -161,19 +162,23 @@ impl Module for KSymbols {
         let mut token = token;
 
         let driver = match Arc::try_new(KSymbols, token) {
-            Ok((driver, t)) => {
+            TResult::Ok((driver, t)) => {
                 token = t;
                 driver
             }
-            Err((error, _)) => panic!("Unable to create driver instance of ksymbols: {}", error),
+            TResult::Err((error, _)) => {
+                panic!("Unable to create driver instance of ksymbols: {}", error)
+            }
         };
 
         match Modules::register(ModuleDriver::KSymbols(driver), token) {
-            Ok(t) => token = t,
-            Err((error, _)) => panic!("Unable to register driver ksymbols as module: {}", error),
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((error, _)) => {
+                panic!("Unable to register driver ksymbols as module: {}", error)
+            }
         };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     fn name(&self) -> &'static str {

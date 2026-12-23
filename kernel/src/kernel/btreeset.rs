@@ -27,6 +27,7 @@
 //! goes out of scope, and dropping one that is not panics — the [`RbTreeSet`]
 //! inside it does, so the panic names that rather than this set.
 
+use crate::kernel::tresult::TResult;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 
@@ -166,11 +167,7 @@ impl<T: Ord, A: Allocator<MemoryManagementLevelID>> BTreeSet<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_insert<Token>(
-        &mut self,
-        value: T,
-        token: Token,
-    ) -> Result<(bool, Token), (Error, Token)>
+    pub fn try_insert<Token>(&mut self, value: T, token: Token) -> TResult<Token, bool, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -283,8 +280,8 @@ mod tests {
         let mut set: BTreeSet<u32> = BTreeSet::new();
 
         let token = match set.try_insert(0, token) {
-            Ok((_, token)) => token,
-            Err((_, token)) => token,
+            TResult::Ok((_, token)) => token,
+            TResult::Err((_, token)) => token,
         };
 
         set.clear(token)
@@ -300,8 +297,8 @@ mod tests {
     macro_rules! insert {
         ($set:expr, $value:expr, $token:expr) => {
             match $set.try_insert($value, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_insert() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_insert() returned an allocation error"),
             }
         };
     }

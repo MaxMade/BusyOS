@@ -105,6 +105,13 @@ impl ToErrno for Error {
     }
 }
 
+/// Lets `?` turn this error into an [`Errno`].
+impl From<Error> for Errno {
+    fn from(error: Error) -> Self {
+        error.to_errno()
+    }
+}
+
 /// Upper bound on the number of orders, so that `heads` needs no arithmetic on
 /// the const parameters — an array length may not depend on one.
 ///

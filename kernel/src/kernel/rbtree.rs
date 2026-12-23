@@ -5,6 +5,7 @@
 //! insert/delete fixup algorithms, so all structural operations are
 //! `O(log n)` worst case.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
@@ -150,22 +151,22 @@ impl<K, V, ID: LockId, A: Allocator<ID>> RbTree<K, V, ID, A> {
         &self,
         node: Node<K, V>,
         token: Token,
-    ) -> Result<(NonNull<Node<K, V>>, Token), (AllocatorError, Token)>
+    ) -> TResult<Token, NonNull<Node<K, V>>, AllocatorError>
     where
         Token: CanAcquire<ID::Level> + PreviousToken,
     {
         let layout = Layout::new::<Node<K, V>>();
 
-        let (ptr, token) = match self.alloc.allocate(layout, token) {
-            Ok((ptr, token)) => (ptr.cast::<Node<K, V>>(), token),
-            Err(error) => return Err(error),
-        };
+        let (ptr, token) = self
+            .alloc
+            .allocate(layout, token)
+            .map(|ptr| ptr.cast::<Node<K, V>>())?;
 
         // SAFETY: `ptr` is freshly allocated, correctly sized and aligned for
         // `Node<K, V>`, and exclusively owned by this call.
         unsafe { ptr.as_ptr().write(node) };
 
-        Ok((ptr, token))
+        TResult::Ok((ptr, token))
     }
 
     /// Drops the node's contents in place and returns its memory to the
@@ -376,7 +377,7 @@ impl<K: Ord, V, ID: LockId, A: Allocator<ID>> RbTree<K, V, ID, A> {
         key: K,
         value: V,
         token: Token,
-    ) -> Result<(Option<V>, Token), (AllocatorError, Token)>
+    ) -> TResult<Token, Option<V>, AllocatorError>
     where
         Token: CanAcquire<ID::Level> + PreviousToken,
     {
@@ -392,7 +393,7 @@ impl<K: Ord, V, ID: LockId, A: Allocator<ID>> RbTree<K, V, ID, A> {
                 Ordering::Greater => node.right,
                 Ordering::Equal => {
                     // Key already present — replace the value in-place.
-                    return Ok((Some(mem::replace(&mut node.value, value)), token));
+                    return TResult::Ok((Some(mem::replace(&mut node.value, value)), token));
                 }
             };
         }
@@ -426,7 +427,7 @@ impl<K: Ord, V, ID: LockId, A: Allocator<ID>> RbTree<K, V, ID, A> {
             self.insert_fixup(z);
         }
         self.len += 1;
-        Ok((None, token))
+        TResult::Ok((None, token))
     }
 
     /// Restores the red-black invariants after inserting node `z`.
@@ -885,7 +886,7 @@ mod test {
         ($tree:expr, $key:expr, $value:expr, $token:expr) => {
             $tree
                 .try_insert($key, $value, $token)
-                .unwrap_or_else(|(e, _)| panic!("insert failed: {:?}", e))
+                .expect("insert failed")
         };
     }
 
@@ -1340,6 +1341,7 @@ pub mod set {
     //! [`clear`](RbTreeSet::clear) before it goes out of scope.  Dropping a
     //! non-empty set panics.
 
+    use crate::kernel::tresult::TResult;
     use core::borrow::Borrow;
     use core::cmp::Ordering;
 
@@ -1445,14 +1447,13 @@ pub mod set {
             &mut self,
             value: T,
             token: Token,
-        ) -> Result<(bool, Token), (AllocatorError, Token)>
+        ) -> TResult<Token, bool, AllocatorError>
         where
             Token: CanAcquire<ID::Level> + PreviousToken,
         {
-            match self.inner.try_insert(value, (), token) {
-                Ok((old, token)) => Ok((old.is_some(), token)),
-                Err(e) => Err(e),
-            }
+            self.inner
+                .try_insert(value, (), token)
+                .map(|old| old.is_some())
         }
 
         /// Removes `value` from the set.
@@ -1642,13 +1643,13 @@ pub mod set {
                 &self,
                 layout: core::alloc::Layout,
                 token: Token,
-            ) -> Result<(core::ptr::NonNull<u8>, Token), (AllocatorError, Token)>
+            ) -> TResult<Token, core::ptr::NonNull<u8>, AllocatorError>
             where
                 Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
             {
                 match unsafe { core::ptr::NonNull::new(std::alloc::alloc(layout)) } {
-                    Some(ptr) => Ok((ptr, token)),
-                    None => Err((AllocatorError::OutOfMemory, token)),
+                    Some(ptr) => TResult::Ok((ptr, token)),
+                    None => TResult::Err((AllocatorError::OutOfMemory, token)),
                 }
             }
 
@@ -1674,8 +1675,7 @@ pub mod set {
 
         macro_rules! insert {
             ($s:expr, $v:expr, $tok:expr) => {
-                $s.try_insert($v, $tok)
-                    .unwrap_or_else(|(e, _)| panic!("insert failed: {:?}", e))
+                $s.try_insert($v, $tok).expect("insert failed")
             };
         }
 

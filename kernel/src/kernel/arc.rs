@@ -32,6 +32,7 @@
 //!   `Arc<dyn Trait>` needs `CoerceUnsized`, which is still unstable, and the
 //!   kernel enables no unstable features.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::borrow::Borrow;
 use core::fmt;
@@ -142,20 +143,15 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_new_in<Token>(
-        value: T,
-        alloc: A,
-        token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_new_in<Token>(value: T, alloc: A, token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         let layout = Layout::new::<ArcInner<T, A>>();
 
-        let (ptr, token) = match alloc.allocate(layout, token) {
-            Ok((ptr, token)) => (ptr.cast::<ArcInner<T, A>>(), token),
-            Err(error) => return Err(error),
-        };
+        let (ptr, token) = alloc
+            .allocate(layout, token)
+            .map(|ptr| ptr.cast::<ArcInner<T, A>>())?;
 
         // SAFETY: `ptr` is freshly allocated with the layout of an
         // `ArcInner<T, A>` and owned by this call alone, so writing the whole
@@ -168,7 +164,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
             })
         };
 
-        Ok((
+        TResult::Ok((
             Self {
                 ptr,
                 phantom: PhantomData,
@@ -186,7 +182,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_unwrap<Token>(self, token: Token) -> Result<(T, Token), (Self, Token)>
+    pub fn try_unwrap<Token>(self, token: Token) -> TResult<Token, T, Self>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -205,7 +201,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
             .compare_exchange(1, 0, AtomicOrdering::Acquire, AtomicOrdering::Relaxed)
             .is_err()
         {
-            return Err((ManuallyDrop::into_inner(this), token));
+            return TResult::Err((ManuallyDrop::into_inner(this), token));
         }
 
         let inner = this.ptr;
@@ -227,7 +223,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
         // two fields still in use were moved out above.
         let token = unsafe { alloc.deallocate(inner.cast::<u8>(), layout, token) };
 
-        Ok((value, token))
+        TResult::Ok((value, token))
     }
 
     /// Gives up this handle, handing the value back if it was the last one.
@@ -292,7 +288,7 @@ impl<T> Arc<T, Heap> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_new<Token>(value: T, token: Token) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_new<Token>(value: T, token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -555,9 +551,7 @@ mod tests {
     /// `Arc<T>` has to resolve to the kernel heap without naming it. Never
     /// called — this only has to compile.
     #[allow(dead_code)]
-    fn default_allocator_is_the_heap<Token>(
-        token: Token,
-    ) -> Result<(Arc<u32>, Token), (Error, Token)>
+    fn default_allocator_is_the_heap<Token>(token: Token) -> TResult<Token, Arc<u32>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -570,8 +564,8 @@ mod tests {
     macro_rules! new_arc {
         ($value:expr, $token:expr) => {
             match Arc::try_new_in($value, HeapAllocator, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_new_in() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_new_in() returned an allocation error"),
             }
         };
     }
@@ -680,8 +674,8 @@ mod tests {
         let (arc, token) = new_arc!(99u32, token);
 
         let (value, token) = match arc.try_unwrap(token) {
-            Ok(result) => result,
-            Err(_) => panic!("try_unwrap() refused the only handle"),
+            TResult::Ok(result) => result,
+            TResult::Err(_) => panic!("try_unwrap() refused the only handle"),
         };
 
         assert_eq!(value, 99);
@@ -698,8 +692,8 @@ mod tests {
         let second = first.clone();
 
         let (first, token) = match first.try_unwrap(token) {
-            Ok(_) => panic!("try_unwrap() unwrapped a shared handle"),
-            Err(result) => result,
+            TResult::Ok(_) => panic!("try_unwrap() unwrapped a shared handle"),
+            TResult::Err(result) => result,
         };
 
         assert_eq!(*first, 5);

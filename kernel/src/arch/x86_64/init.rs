@@ -21,6 +21,7 @@ use crate::kernel::printk;
 use crate::kernel::printk::LogLevel;
 use crate::kernel::time::MilliSeconds;
 use crate::kernel::time::TimeUnit;
+use crate::kernel::tresult::TResult;
 use crate::mem::heap::Heap;
 use crate::mem::page_frames::EarlyPageFrames;
 use crate::mem::page_frames::PageFrames;
@@ -161,8 +162,8 @@ fn init_boot_core(token: InitToken) -> InitToken {
     // Setup kernel mapping
     let (paging, t): (Paging<EarlyPageFrames>, InitToken) =
         match Paging::kernel_mapping(bootinfo, token) {
-            Ok((paging, t)) => (paging, t),
-            Err((error, _)) => panic!("Unable to setup kernel mapping: {}", error),
+            TResult::Ok((paging, t)) => (paging, t),
+            TResult::Err((error, _)) => panic!("Unable to setup kernel mapping: {}", error),
         };
     token = t;
     unsafe { paging.activate() };
@@ -252,8 +253,8 @@ fn init_timer(token: InitToken) -> InitToken {
     match Timers::get(token) {
         (Some(timer), t) => {
             let t = match timer.enable_irqs(t) {
-                Ok(t) => t,
-                Err((error, t)) => printkln!(
+                TResult::Ok(((), t)) => t,
+                TResult::Err((error, t)) => printkln!(
                     LogLevel::Error,
                     t,
                     "Unable to unmask system timer: {}",
@@ -263,8 +264,8 @@ fn init_timer(token: InitToken) -> InitToken {
 
             let interval = MilliSeconds::from(10).to_nanoseconds_lossy();
             match timer.setup(interval, true, t) {
-                Ok(t) => token = t,
-                Err((error, t)) => {
+                TResult::Ok(((), t)) => token = t,
+                TResult::Err((error, t)) => {
                     token = printkln!(
                         LogLevel::Error,
                         t,

@@ -29,6 +29,7 @@
 //! goes out of scope, and dropping one that is not panics — the [`RbTree`]
 //! inside it does, so the panic names the tree rather than the map.
 
+use crate::kernel::tresult::TResult;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 
@@ -185,7 +186,7 @@ impl<K: Ord, V, A: Allocator<MemoryManagementLevelID>> BTreeMap<K, V, A> {
         key: K,
         value: V,
         token: Token,
-    ) -> Result<(Option<V>, Token), (Error, Token)>
+    ) -> TResult<Token, Option<V>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -307,8 +308,8 @@ mod tests {
         let mut map: BTreeMap<u32, u32> = BTreeMap::new();
 
         let token = match map.try_insert(0, 0, token) {
-            Ok((_, token)) => token,
-            Err((_, token)) => token,
+            TResult::Ok((_, token)) => token,
+            TResult::Err((_, token)) => token,
         };
 
         map.clear(token)
@@ -324,8 +325,8 @@ mod tests {
     macro_rules! insert {
         ($map:expr, $key:expr, $value:expr, $token:expr) => {
             match $map.try_insert($key, $value, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_insert() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_insert() returned an allocation error"),
             }
         };
     }

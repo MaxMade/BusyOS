@@ -1,3 +1,4 @@
+use crate::kernel::tresult::TResult;
 use core::{convert::Infallible, ffi::c_void};
 
 use driver_macro::module;
@@ -313,7 +314,7 @@ impl Module for Framebuffer {
     ///
     /// If the configuration the bootloader handed over is inconsistent, or
     /// the driver cannot be allocated or registered.
-    fn init<Token>(token: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -325,7 +326,7 @@ impl Module for Framebuffer {
         let configuration = unsafe { BOOTINFO.assume_init_ref() }.framebuffer_config;
 
         if configuration.addr.is_null() || configuration.width == 0 || configuration.height == 0 {
-            return Ok(token);
+            return TResult::Ok(((), token));
         }
         if configuration.stride < configuration.width {
             panic!(
@@ -363,11 +364,11 @@ impl Module for Framebuffer {
             configuration,
         };
         let driver = match Arc::try_new(driver, token) {
-            Ok((driver, t)) => {
+            TResult::Ok((driver, t)) => {
                 token = t;
                 driver
             }
-            Err((error, _)) => {
+            TResult::Err((error, _)) => {
                 panic!(
                     "Unable to allocate driver instance for framebuffer: {}",
                     error
@@ -377,16 +378,16 @@ impl Module for Framebuffer {
 
         // Register as module
         match Modules::register(ModuleDriver::Framebuffer(driver.clone()), token) {
-            Ok(t) => token = t,
-            Err((error, _)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((error, _)) => {
                 panic!("Unable to register framebuffer driver as module: {}", error);
             }
         };
 
         // Register as console
         match Consoles::register(ConsoleOutputDriver::Framebuffer(driver), token) {
-            Ok(t) => token = t,
-            Err((error, _)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((error, _)) => {
                 panic!(
                     "Unable to register framebuffer driver as console: {}",
                     error
@@ -394,7 +395,7 @@ impl Module for Framebuffer {
             }
         };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     fn name(&self) -> &'static str {
@@ -410,14 +411,14 @@ impl ConsoleOutput for Framebuffer {
     ///
     /// [`Errno::EINVAL`] if the screen is too small to hold a single
     /// character.
-    fn write<S, Token>(&self, buffer: &S, token: Token) -> Result<(usize, Token), (Errno, Token)>
+    fn write<S, Token>(&self, buffer: &S, token: Token) -> TResult<Token, usize, Errno>
     where
         S: AsRef<str>,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (columns, rows) = State::text_size(&self.configuration);
         if columns == 0 || rows == 0 {
-            return Err((Errno::EINVAL, token));
+            return TResult::Err((Errno::EINVAL, token));
         }
 
         let text = buffer.as_ref();
@@ -426,11 +427,11 @@ impl ConsoleOutput for Framebuffer {
         state.write_str(text, &self.configuration);
         let token = state.release(token);
 
-        Ok((text.len(), token))
+        TResult::Ok((text.len(), token))
     }
 
     /// Blanks the screen and moves the cursor to the top left corner.
-    fn clear<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn clear<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -438,7 +439,7 @@ impl ConsoleOutput for Framebuffer {
         state.clear(&self.configuration);
         let token = state.release(token);
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Draws `buffer` at the cursor without taking the lock, which the

@@ -4,6 +4,7 @@
 //! the list of those that registered themselves. A driver joins it from its
 //! own [`Module::init`], wrapped in its [`ConsoleOutputDriver`] variant.
 
+use crate::kernel::tresult::TResult;
 use crate::{
     driver::{framebuffer::Framebuffer, module::Module},
     kernel::{
@@ -30,7 +31,7 @@ pub trait ConsoleOutput: Module {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn write<S, Token>(&self, buffer: &S, token: Token) -> Result<(usize, Token), (Errno, Token)>
+    fn write<S, Token>(&self, buffer: &S, token: Token) -> TResult<Token, usize, Errno>
     where
         S: AsRef<str>,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;
@@ -57,7 +58,7 @@ pub trait ConsoleOutput: Module {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn clear<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn clear<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;
 }
@@ -85,7 +86,7 @@ impl Module for ConsoleOutputDriver {
     /// # Panics
     ///
     /// Always.
-    fn init<Token>(_: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(_: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -103,7 +104,7 @@ impl Module for ConsoleOutputDriver {
 
 impl ConsoleOutput for ConsoleOutputDriver {
     /// Forwards to the concrete console, see [`ConsoleOutput::write`].
-    fn write<S, Token>(&self, buffer: &S, token: Token) -> Result<(usize, Token), (Errno, Token)>
+    fn write<S, Token>(&self, buffer: &S, token: Token) -> TResult<Token, usize, Errno>
     where
         S: AsRef<str>,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -129,7 +130,7 @@ impl ConsoleOutput for ConsoleOutputDriver {
     }
 
     /// Forwards to the concrete console, see [`ConsoleOutput::clear`].
-    fn clear<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn clear<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -157,25 +158,22 @@ impl Consoles {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn register<Token>(
-        driver: ConsoleOutputDriver,
-        token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    pub fn register<Token>(driver: ConsoleOutputDriver, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (mut consoles, token) = CONSOLES.acquire(token);
 
         let token = match consoles.0.try_push_back(driver, token) {
-            Ok(token) => token,
-            Err((error, token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, token)) => {
                 let token = consoles.release(token);
                 let errno = error.to_errno();
-                return Err((errno, token));
+                return TResult::Err((errno, token));
             }
         };
 
-        Ok(consoles.release(token))
+        TResult::Ok(((), consoles.release(token)))
     }
 
     /// Walks every registered console, in the order they registered.

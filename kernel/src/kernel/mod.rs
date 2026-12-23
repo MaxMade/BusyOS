@@ -23,4 +23,5 @@ pub mod spinlock;
 pub mod spsc;
 pub mod ticketlock;
 pub mod time;
+pub mod tresult;
 pub mod vec;

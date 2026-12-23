@@ -1,6 +1,7 @@
 //! A round-robin scheduler: runnable threads take turns in the order they
 //! became runnable.
 
+use crate::kernel::tresult::TResult;
 use driver_macro::module;
 
 use crate::{
@@ -148,8 +149,8 @@ impl RoundRobin {
                 (Some(_), _) => panic!("Core has two idle threads"),
             },
             (false, ThreadState::Runnable) => match queue.try_push_back(prev, token) {
-                Ok(token) => token,
-                Err((error, _)) => panic!("Unable to requeue thread: {}", error),
+                TResult::Ok(((), token)) => token,
+                TResult::Err((error, _)) => panic!("Unable to requeue thread: {}", error),
             },
             (false, ThreadState::Blocked | ThreadState::Exited) => Thread::release(prev, token),
         };
@@ -165,7 +166,7 @@ impl Module for RoundRobin {
     ///
     /// If the scheduler cannot be allocated, or another one has registered
     /// already. A kernel without a scheduler, or with two, cannot go on.
-    fn init<Token>(token: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -173,11 +174,11 @@ impl Module for RoundRobin {
         let mut token = token;
 
         let driver = match Arc::try_new(RoundRobin::new(), token) {
-            Ok((driver, t)) => {
+            TResult::Ok((driver, t)) => {
                 token = t;
                 driver
             }
-            Err((error, _)) => {
+            TResult::Err((error, _)) => {
                 panic!(
                     "Unable to create scheduler instance of round_robin: {}",
                     error
@@ -186,13 +187,13 @@ impl Module for RoundRobin {
         };
 
         match SchedulerDriver::RoundRobin(driver).register(token) {
-            Ok(t) => token = t,
-            Err((_, error, _)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err(((_, error), _)) => {
                 panic!("Unable to register round_robin as scheduler: {}", error)
             }
         };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     fn name(&self) -> &'static str {
@@ -203,7 +204,7 @@ impl Module for RoundRobin {
 impl Scheduler for RoundRobin {
     type LockedToken<From: PreviousToken> = Token<TicketlockSchedulerID, From, Exclusive>;
 
-    fn enqueue<Token>(&self, thread: Arc<Thread>, token: Token) -> Result<Token, (Errno, Token)>
+    fn enqueue<Token>(&self, thread: Arc<Thread>, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
     {
@@ -220,21 +221,21 @@ impl Scheduler for RoundRobin {
         thread.set_state(ThreadState::Runnable);
 
         let token = match queue.try_push_back(thread, token) {
-            Ok(token) => token,
-            Err((error, token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, token)) => {
                 let token = queue.release(token);
-                return Err((error.to_errno(), token));
+                return TResult::Err((error.to_errno(), token));
             }
         };
 
-        Ok(queue.release(token))
+        TResult::Ok(((), queue.release(token)))
     }
 
     fn try_dequeue<Token>(
         &self,
         thread: Arc<Thread>,
         token: Token,
-    ) -> Result<(Arc<Thread>, Token), (Arc<Thread>, Errno, Token)>
+    ) -> TResult<Token, Arc<Thread>, (Arc<Thread>, Errno)>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
     {
@@ -258,18 +259,18 @@ impl Scheduler for RoundRobin {
         let token = queue.release(token);
 
         match found {
-            true => Ok((thread, token)),
-            false => Err((thread, Errno::EINVAL, token)),
+            true => TResult::Ok((thread, token)),
+            false => TResult::Err(((thread, Errno::EINVAL), token)),
         }
     }
 
-    fn schedule<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn schedule<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
     {
         let (queue, token) = self.0.acquire(token);
 
-        Ok(Self::switch_away(queue, ThreadState::Runnable, token))
+        TResult::Ok(((), Self::switch_away(queue, ThreadState::Runnable, token)))
     }
 
     fn try_block<Token, Block>(&self, token: Token, block: Block) -> Token

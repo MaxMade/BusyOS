@@ -2,6 +2,8 @@
 #![cfg_attr(not(test), no_main)]
 #![feature(unsize)]
 #![feature(coerce_unsized)]
+#![feature(try_trait_v2)]
+#![feature(try_trait_v2_residual)]
 
 pub mod arch;
 pub mod driver;
@@ -10,4 +12,3 @@ pub mod mem;
 pub mod sched;
 pub mod user;
 pub mod utils;
-pub mod fs;

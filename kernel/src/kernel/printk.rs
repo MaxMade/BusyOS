@@ -97,6 +97,7 @@
 //! [`pop`](MPSC::pop) hands the consumer a flag beside each entry saying whether
 //! anything was overwritten ahead of it, so a reader can mark the gap.
 
+use crate::kernel::tresult::TResult;
 use core::{
     alloc::Layout,
     fmt::{self, Arguments, Write},
@@ -458,8 +459,8 @@ impl LockFreeAllocator {
             Layout::from_size_align(Self::MAX_SIZE, Self::MAX_SIZE).expect("maximum block layout");
 
         let (block, token) = match Heap.allocate(layout, token) {
-            Ok((block, token)) => (block, token),
-            Err((_, token)) => return (None, token),
+            TResult::Ok((block, token)) => (block, token),
+            TResult::Err((_, token)) => return (None, token),
         };
 
         // Halve down to `idx` as `take` does, the fresh block being one of the
@@ -1006,7 +1007,7 @@ where
 
             if overwritten {
                 token = match console.write(&GAP_MARKER, token) {
-                    Ok((_, token)) | Err((_, token)) => token,
+                    TResult::Ok((_, token)) | TResult::Err((_, token)) => token,
                 };
             }
 
@@ -1021,7 +1022,7 @@ where
             // allocated as.
             if let Some(msg) = unsafe { message(block, size) } {
                 token = match console.write(&msg, token) {
-                    Ok((_, token)) | Err((_, token)) => token,
+                    TResult::Ok((_, token)) | TResult::Err((_, token)) => token,
                 };
             }
 
@@ -1428,8 +1429,8 @@ where
     for _ in 0..16 {
         let ptr;
         (ptr, token) = match Heap::allocate(&Heap, layout, token) {
-            Ok(result) => result,
-            Err((_, token)) => {
+            TResult::Ok(result) => result,
+            TResult::Err((_, token)) => {
                 return token;
             }
         };

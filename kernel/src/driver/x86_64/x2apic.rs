@@ -20,6 +20,7 @@
 //! a [`Module`], an [`InterruptController`], an [`IRQCapable`] device that
 //! owns the timer vector, and a [`Timer`].
 
+use crate::kernel::tresult::TResult;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering as AtomicOrdering};
 
 use bitfield_struct::bitfield;
@@ -631,7 +632,7 @@ impl Module for X2Apic {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn init<Token>(token: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -644,7 +645,7 @@ impl Module for X2Apic {
         // SAFETY: this runs once, on the boot core, before anything uses the
         // local APIC.
         if !unsafe { Self::enable_local() } {
-            return Ok(token);
+            return TResult::Ok(((), token));
         }
 
         // Determine ticks per duration. The timer is masked throughout, so
@@ -677,8 +678,8 @@ impl Module for X2Apic {
             }
 
             match PIT::try_wait(wait, token) {
-                Ok(t) => token = t,
-                Err((_, t)) => {
+                TResult::Ok(((), t)) => token = t,
+                TResult::Err((_, t)) => {
                     wait /= 2;
                     token = t;
 
@@ -706,8 +707,8 @@ impl Module for X2Apic {
         }
 
         match PIT::try_wait(MilliSeconds::from(0), token) {
-            Ok(t) => token = t,
-            Err((_, t)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((_, t)) => {
                 // Determine the PIT overhead is just best effort, ignore any error.
                 token = t;
             }
@@ -746,19 +747,19 @@ impl Module for X2Apic {
             timer_vector: vector,
         };
         let driver = match Arc::try_new(driver, token) {
-            Ok((driver, t)) => {
+            TResult::Ok((driver, t)) => {
                 token = t;
                 driver
             }
-            Err((error, _)) => {
+            TResult::Err((error, _)) => {
                 panic!("Unable to allocate driver instance for x2APIC: {}", error);
             }
         };
 
         // Register as module
         match Modules::register(ModuleDriver::X2Apic(driver.clone()), token) {
-            Ok(t) => token = t,
-            Err((error, _)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((error, _)) => {
                 panic!("Unable to register x2APIC driver as module: {}", error);
             }
         };
@@ -768,8 +769,8 @@ impl Module for X2Apic {
             InterruptControllerDriver::X2Apic(driver.clone()),
             token,
         ) {
-            Ok(t) => token = t,
-            Err((error, _)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((error, _)) => {
                 panic!(
                     "Unable to register x2APIC driver as interrupt controller: {}",
                     error
@@ -783,13 +784,13 @@ impl Module for X2Apic {
             IRQCapableDriver::X2Apic(driver.clone()),
             token,
         ) {
-            Ok((prev, t)) => {
+            TResult::Ok((prev, t)) => {
                 if prev.is_some() {
                     panic!("Detected invalid interrupt sharing");
                 }
                 token = t;
             }
-            Err((error, _)) => {
+            TResult::Err((error, _)) => {
                 panic!(
                     "Unable to register x2APIC driver as interrupt-capable device: {}",
                     error
@@ -799,8 +800,8 @@ impl Module for X2Apic {
 
         // Register as timer device
         match Timers::register(TimerDriver::X2Apic(driver.clone()), token) {
-            Ok(t) => token = t,
-            Err((error, _)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((error, _)) => {
                 panic!(
                     "Unable to register x2APIC driver as timer device: {}",
                     error
@@ -810,8 +811,8 @@ impl Module for X2Apic {
 
         // Register as inter-processor interrupt sender
         match IPIs::register(IPIDriver::X2Apic(driver.clone()), token) {
-            Ok(t) => token = t,
-            Err((error, _)) => {
+            TResult::Ok(((), t)) => token = t,
+            TResult::Err((error, _)) => {
                 panic!(
                     "Unable to register x2APIC driver as inter-processor interrupt sender: {}",
                     error
@@ -819,7 +820,7 @@ impl Module for X2Apic {
             }
         };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// See [`Module::name`].
@@ -835,7 +836,7 @@ impl IRQCapable for X2Apic {
     /// The entry gets the timer's vector as well: only the boot core's has it
     /// from [`init`](Module::init), and every other core's still holds its
     /// reset value. The timer mode is read back and written as it was.
-    fn enable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn enable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -845,14 +846,14 @@ impl IRQCapable for X2Apic {
         lvt_timer.set_masked(false);
         unsafe { lvt_timer.write() };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Masks the timer's entry in the local vector table, see
     /// [`IRQCapable::disable_irqs`].
     ///
     /// The timer keeps counting. It only stops raising its vector.
-    fn disable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn disable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -861,12 +862,12 @@ impl IRQCapable for X2Apic {
         lvt_timer.set_masked(true);
         unsafe { lvt_timer.write() };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Whether the timer's entry in the local vector table is unmasked, see
     /// [`IRQCapable::irqs_enabled`].
-    fn irqs_enabled<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn irqs_enabled<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -874,7 +875,7 @@ impl IRQCapable for X2Apic {
         let lvt_timer = unsafe { X2ApicLVTTimer::read() };
         let masked = lvt_timer.masked();
 
-        Ok((!masked, token))
+        TResult::Ok((!masked, token))
     }
 
     /// Counts the expired period on the boot core, see
@@ -882,7 +883,7 @@ impl IRQCapable for X2Apic {
     ///
     /// Always asks for the epilogue, which moves the core on to the next
     /// thread.
-    fn prologue<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn prologue<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -896,7 +897,7 @@ impl IRQCapable for X2Apic {
             self.total_ticks.fetch_add(period, AtomicOrdering::Release);
         }
 
-        Ok((true, token))
+        TResult::Ok((true, token))
     }
 
     /// Ends the running thread's turn, see [`IRQCapable::epilogue`].
@@ -908,13 +909,13 @@ impl IRQCapable for X2Apic {
     /// is deferred until it leaves the level.
     ///
     /// A core without a scheduler yet keeps running what it ran.
-    fn epilogue<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn epilogue<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<EpilogueLevelID as LockId>::Level> + PreviousToken,
     {
         match SchedulerDriver::get(token) {
             (Some(scheduler), token) => scheduler.schedule(token),
-            (None, token) => Ok(token),
+            (None, token) => TResult::Ok(((), token)),
         }
     }
 }
@@ -1192,13 +1193,13 @@ impl Timer for X2Apic {
         interval: NanoSeconds,
         peridoc: bool,
         token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    ) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (mode, count) = match self.configuration(interval) {
             Some(configuration) => configuration,
-            None => return Err((Errno::EINVAL, token)),
+            None => return TResult::Err((Errno::EINVAL, token)),
         };
 
         // XXX: x2APIC is local; thus, no synchronisation
@@ -1227,7 +1228,7 @@ impl Timer for X2Apic {
             initial_cnt.write();
         }
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// The time the timer has counted since it was first set up, see
@@ -1294,7 +1295,7 @@ impl IPICapable for X2Apic {
     /// [`Mode::Panic`] is sent as a non-maskable interrupt: it has to reach a
     /// core that runs with interrupts masked, and the core halts on it, see
     /// `handler` in `kernel/handler.rs`.
-    fn send<Token>(&self, target: CPUSet, mode: Mode, token: Token) -> Result<Token, (Errno, Token)>
+    fn send<Token>(&self, target: CPUSet, mode: Mode, token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -1319,7 +1320,7 @@ impl IPICapable for X2Apic {
             unsafe { icr.with_destination(lapic).write() };
         }
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 }
 
@@ -1329,14 +1330,14 @@ impl InterruptController for X2Apic {
     /// The vector is ignored: a write to [`X2ApicEOI`] retires whichever
     /// interrupt the local APIC has in service at the highest priority, which
     /// is the one being handled.
-    fn acknowledge<Token>(&self, _: InterruptVector, token: Token) -> Result<Token, (Errno, Token)>
+    fn acknowledge<Token>(&self, _: InterruptVector, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken,
     {
         // XXX: x2APIC is local; thus, no synchronisation
         unsafe { X2ApicEOI::new().write() };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 }
 

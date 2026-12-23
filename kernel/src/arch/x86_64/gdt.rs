@@ -18,6 +18,7 @@
 //! and `sysret` need it and given a task state descriptor per core, with
 //! every entry in it reachable as the descriptor or extension it holds.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::arch::asm;
 use core::ffi::c_void;
@@ -647,12 +648,12 @@ impl Gdt {
         Token: CanAcquire<<ThreadLevelID as LockId>::Level> + PreviousToken,
     {
         match Self::try_new(token) {
-            Ok((g, token)) => {
+            TResult::Ok((g, token)) => {
                 let (mut gdt, t) = GDT.acquire(token);
                 gdt.write(g);
                 gdt.release(t)
             }
-            Err((error, _token)) => {
+            TResult::Err((error, _token)) => {
                 panic!("Unable to initialise GDT: {}", error);
             }
         }
@@ -746,7 +747,7 @@ impl Gdt {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_new<Token>(token: Token) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_new<Token>(token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -777,17 +778,14 @@ impl Gdt {
         num_cpus: usize,
         alloc: Alloc,
         token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    ) -> TResult<Token, Self, Error>
     where
         Alloc: Allocator<MemoryManagementLevelID>,
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         let (layout, task_states_offset) = Self::layout(num_cpus);
 
-        let (table, token) = match alloc.allocate(layout, token) {
-            Ok((table, token)) => (table.as_ptr(), token),
-            Err(error) => return Err(error),
-        };
+        let (table, token) = alloc.allocate(layout, token).map(|table| table.as_ptr())?;
         let start = VirtualAddress::new(table.cast());
         let size = layout.size();
 
@@ -839,7 +837,7 @@ impl Gdt {
             }
         };
 
-        Ok((gdt, token))
+        TResult::Ok((gdt, token))
     }
 
     /// The layout of the table for `num_cpus` cores, and the offset the task
@@ -948,8 +946,8 @@ mod test {
     macro_rules! gdt {
         ($num_cpus:expr, $token:expr) => {
             match Gdt::try_new_in($num_cpus, HeapAllocator, $token) {
-                Ok((gdt, token)) => (gdt, token),
-                Err(_) => panic!("the test allocator could not serve the table"),
+                TResult::Ok((gdt, token)) => (gdt, token),
+                TResult::Err(_) => panic!("the test allocator could not serve the table"),
             }
         };
     }

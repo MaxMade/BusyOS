@@ -22,6 +22,7 @@
 //! goes out of scope, and dropping one that is not empty panics rather than
 //! leaking every node in it.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::fmt;
 use core::marker::PhantomData;
@@ -176,22 +177,22 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
         &self,
         node: Node<T>,
         token: Token,
-    ) -> Result<(NonNull<Node<T>>, Token), (Error, Token)>
+    ) -> TResult<Token, NonNull<Node<T>>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         let layout = Layout::new::<Node<T>>();
 
-        let (ptr, token) = match self.alloc.allocate(layout, token) {
-            Ok((ptr, token)) => (ptr.cast::<Node<T>>(), token),
-            Err(error) => return Err(error),
-        };
+        let (ptr, token) = self
+            .alloc
+            .allocate(layout, token)
+            .map(|ptr| ptr.cast::<Node<T>>())?;
 
         // SAFETY: `ptr` is freshly allocated, sized and aligned for a
         // `Node<T>`, and owned by this call alone.
         unsafe { ptr.as_ptr().write(node) };
 
-        Ok((ptr, token))
+        TResult::Ok((ptr, token))
     }
 
     /// Moves the element out of a node and returns the node's memory to the
@@ -275,7 +276,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_push_front<Token>(&mut self, value: T, token: Token) -> Result<Token, (Error, Token)>
+    pub fn try_push_front<Token>(&mut self, value: T, token: Token) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -287,10 +288,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
 
         // Allocate before touching the chain, so that a failure leaves the list
         // exactly as it was.
-        let (ptr, token) = match self.alloc_node(node, token) {
-            Ok((ptr, token)) => (ptr, token),
-            Err(error) => return Err(error),
-        };
+        let (ptr, token) = self.alloc_node(node, token)?;
 
         match self.head {
             // SAFETY: the old head is a live node owned by the list.
@@ -302,7 +300,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
         self.head = Some(ptr);
         self.len += 1;
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Puts `value` at the back of the list.
@@ -315,7 +313,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_push_back<Token>(&mut self, value: T, token: Token) -> Result<Token, (Error, Token)>
+    pub fn try_push_back<Token>(&mut self, value: T, token: Token) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -326,10 +324,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
         };
 
         // As in `try_push_front`: allocate first, link afterwards.
-        let (ptr, token) = match self.alloc_node(node, token) {
-            Ok((ptr, token)) => (ptr, token),
-            Err(error) => return Err(error),
-        };
+        let (ptr, token) = self.alloc_node(node, token)?;
 
         match self.tail {
             // SAFETY: the old tail is a live node owned by the list.
@@ -341,7 +336,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
         self.tail = Some(ptr);
         self.len += 1;
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Takes the first element out of the list, or returns `None` if it is
@@ -664,8 +659,8 @@ mod tests {
         let mut list: LinkedList<u32> = LinkedList::new();
 
         let token = match list.try_push_back(0, token) {
-            Ok(token) => token,
-            Err((_, token)) => token,
+            TResult::Ok(((), token)) => token,
+            TResult::Err((_, token)) => token,
         };
 
         list.clear(token)
@@ -687,8 +682,8 @@ mod tests {
     macro_rules! push_front {
         ($list:expr, $value:expr, $token:expr) => {
             match $list.try_push_front($value, $token) {
-                Ok(token) => token,
-                Err(_) => panic!("try_push_front() returned an allocation error"),
+                TResult::Ok(((), token)) => token,
+                TResult::Err(_) => panic!("try_push_front() returned an allocation error"),
             }
         };
     }
@@ -697,8 +692,8 @@ mod tests {
     macro_rules! push_back {
         ($list:expr, $value:expr, $token:expr) => {
             match $list.try_push_back($value, $token) {
-                Ok(token) => token,
-                Err(_) => panic!("try_push_back() returned an allocation error"),
+                TResult::Ok(((), token)) => token,
+                TResult::Err(_) => panic!("try_push_back() returned an allocation error"),
             }
         };
     }

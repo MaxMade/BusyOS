@@ -6,6 +6,7 @@
 //! scheduler's lock, so acquiring and releasing it take a token that also
 //! reaches [`level::Scheduler`].
 
+use crate::kernel::tresult::TResult;
 use core::{
     cell::UnsafeCell,
     marker::PhantomData,
@@ -230,11 +231,11 @@ where
                 }
 
                 match waiting.try_push_back(current.clone(), token) {
-                    Ok(token) => {
+                    TResult::Ok(((), token)) => {
                         wait = Wait::Blocked;
                         (true, waiting.release(token))
                     }
-                    Err((_, token)) => {
+                    TResult::Err((_, token)) => {
                         // The handle is dropped with the failed push.
                         // `CURRENT` holds another, so it was not the last one.
                         //
@@ -295,8 +296,8 @@ where
         };
 
         match scheduler.enqueue(thread, token) {
-            Ok(token) => token,
-            Err((error, _)) => panic!("Unable to wake thread blocked on mutex: {}", error),
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, _)) => panic!("Unable to wake thread blocked on mutex: {}", error),
         }
     }
 }
