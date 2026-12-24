@@ -16,7 +16,9 @@ use core::{
 
 use kernel_derive::lock_id;
 
-use super::{Above, CanAcquire, Exclusive, LockId, PreviousToken, SchedulerLevelID, Token, level};
+use super::{
+    Above, CanAcquire, Exclusive, LockId, PreviousToken, SchedulerLevelID, Token, level, lock_order,
+};
 use crate::{
     kernel::{
         arc::Arc,
@@ -80,6 +82,15 @@ pub struct MutexDriverID;
 /// the queue's lock, so a release that saw the decrement finds the thread
 /// queued once it has the lock, and the scheduler's lock waits for the thread
 /// to have stopped running, see [`Scheduler::try_block`].
+///
+/// # Two mutexes of one level
+///
+/// A thread holds at most one lock per level, as acquiring one consumes the
+/// token for the level. [`lock_double`](Mutex::lock_double) is the one
+/// exception: it takes two mutexes of the same identity in one step, always
+/// the one at the lower address first. Nobody ever waits for a mutex while
+/// holding one of the same level at a higher address, so no cycle of waiting
+/// threads can form.
 pub struct Mutex<T, Id: LockId> {
     /// One while free, minus the threads committed to block while taken.
     counter: AtomicIsize,
@@ -159,6 +170,49 @@ where
         let token = unsafe { Token::forge() };
 
         (MutexGuard { mutex: self }, token)
+    }
+
+    /// Exclusive access to two mutexes at once, blocking until both are held.
+    ///
+    /// Locks in the order of their addresses, whichever way round they are
+    /// passed, so two threads that take the same two cannot deadlock.
+    /// [`MutexDoubleGuard::first`] and [`MutexDoubleGuard::second`] follow the
+    /// arguments, not that order.
+    ///
+    /// `first` and `second` may be the same mutex. It is then locked once,
+    /// and there is no second value.
+    ///
+    /// Returns one token for both: only [`MutexDoubleGuard::release`] gives them
+    /// up, together. As with [`acquire`](Mutex::acquire), must be called on
+    /// the epilogue level.
+    ///
+    /// # Panics
+    ///
+    /// If no scheduler has registered.
+    pub fn lock_double<'a, From>(
+        first: &'a Self,
+        second: &'a Self,
+        token: From,
+    ) -> (MutexDoubleGuard<'a, T, Id>, Token<Id, From, Exclusive>)
+    where
+        From:
+            CanAcquire<Id::Level> + CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
+    {
+        let second = (!core::ptr::eq(first, second)).then_some(second);
+
+        let (low, high) = lock_order(first, second);
+        let mut token = low.lock(token);
+        if let Some(high) = high {
+            token = high.lock(token);
+        }
+
+        // The token is embedded in the type of the forged one from here on.
+        core::mem::forget(token);
+
+        // SAFETY: the mutexes, both of identity `Id`, have just been taken.
+        let token = unsafe { Token::forge() };
+
+        (MutexDoubleGuard { first, second }, token)
     }
 
     /// Takes the mutex, blocking until it is free.
@@ -366,22 +420,120 @@ where
     }
 }
 
+/// Exclusive data guard of two mutexes, see [`Mutex::lock_double`].
+///
+/// Release explicitly via [`MutexDoubleGuard::release`], together with the level
+/// token.
+pub struct MutexDoubleGuard<'a, T, Id>
+where
+    Id: LockId,
+    Id::Level: Above<level::Scheduler>,
+{
+    first: &'a Mutex<T, Id>,
+    /// `None` if it is the same mutex as `first`, which is then held once.
+    second: Option<&'a Mutex<T, Id>>,
+}
+
+impl<'a, T, Id> MutexDoubleGuard<'a, T, Id>
+where
+    Id: LockId,
+    Id::Level: Above<level::Scheduler>,
+{
+    /// The value of the mutex passed first.
+    pub fn first(&mut self) -> &mut T {
+        self.both().0
+    }
+
+    /// The value of the mutex passed second, or `None` if it is the same
+    /// mutex as the first.
+    pub fn second(&mut self) -> Option<&mut T> {
+        self.both().1
+    }
+
+    /// Both values at once, as [`first`](Self::first) and
+    /// [`second`](Self::second) return them.
+    pub fn both(&mut self) -> (&mut T, Option<&mut T>) {
+        // SAFETY: exclusive hold of both; `&mut self` ensures uniqueness, and
+        // `second` is never the same mutex as `first`.
+        unsafe {
+            (
+                &mut *self.first.data.get(),
+                self.second.map(|second| &mut *second.data.get()),
+            )
+        }
+    }
+
+    /// Unlocks both, consuming the guard and the level token, recovering the
+    /// previous-level token, and waking the thread that has waited longest
+    /// for each, if any.
+    ///
+    /// # Panics
+    ///
+    /// As [`MutexGuard::release`].
+    pub fn release<P>(self, token: Token<Id, P, Exclusive>) -> P
+    where
+        P: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
+    {
+        core::mem::forget(token);
+
+        // SAFETY: the consumed token proves both mutexes are held and that
+        // nothing below them is any more; `P` was embedded at acquire time
+        // and is still held by this thread.
+        let mut previous = unsafe { P::forge_previous() };
+
+        let (low, high) = lock_order(self.first, self.second);
+        if let Some(high) = high {
+            previous = high.unlock(previous);
+        }
+        low.unlock(previous)
+    }
+}
+
 /// Driver-level mutex: the blocking lock a driver holds while it waits for
 /// its device.
 pub type DriverMutex<T> = Mutex<T, MutexDriverID>;
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Barrier, thread, vec::Vec};
+    use std::{
+        sync::Barrier,
+        thread,
+        time::{Duration, Instant},
+        vec::Vec,
+    };
 
     use super::*;
     use crate::kernel::{
-        locking::{EpilogueLevel, Init, RootToken},
+        locking::{EpilogueLevel, EpilogueLevelID, Init, RootToken, Shared},
         spinlock::{MemoryManagementSpinlock, Spinlock},
     };
 
     fn is_init<T: PreviousToken>(_: &T) -> bool {
         T::INIT
+    }
+
+    /// A second identity, at another blocking level.
+    #[lock_id(Epilogue)]
+    struct MutexEpilogueID;
+
+    fn is_free<T, Id: LockId>(mutex: &Mutex<T, Id>) -> bool {
+        mutex.counter.load(AtomicOrdering::Relaxed) == 1
+    }
+
+    /// Runs `f` with an init token of the epilogue level, on which a
+    /// contended mutex spins, as there is no scheduler in unit tests.
+    fn with_init_token<R>(
+        f: impl FnOnce(
+            Init<Token<EpilogueLevelID, RootToken, Shared>>,
+        ) -> (R, Init<Token<EpilogueLevelID, RootToken, Shared>>),
+    ) -> R {
+        let root_token = unsafe { RootToken::forge() };
+        let (epilogue_level, token) = EpilogueLevel::enter(root_token);
+
+        let (result, Init(token)) = f(Init(token));
+
+        epilogue_level.leave(token);
+        result
     }
 
     /// The `Driver` level sits between `Epilogue` and `MemoryManagement`: an
@@ -483,5 +635,199 @@ mod tests {
 
         let counter = std::sync::Arc::into_inner(counter).unwrap();
         assert_eq!(counter.into_inner(), NUM_THREADS * ITERATIONS);
+    }
+
+    /// `first` and `second` follow the arguments, whichever mutex has the
+    /// lower address, both are held until the release, and free after it.
+    #[test]
+    fn double_follows_arguments() {
+        let mutexes = [DriverMutex::new(10), DriverMutex::new(20)];
+
+        with_init_token(|mut token| {
+            for (a, b) in [(0, 1), (1, 0)] {
+                let (mut guard, inner) = Mutex::lock_double(&mutexes[a], &mutexes[b], token);
+                assert!(mutexes.iter().all(|mutex| !is_free(mutex)));
+
+                assert_eq!(*guard.first(), (a + 1) * 10);
+                assert_eq!(guard.second().copied(), Some((b + 1) * 10));
+
+                token = guard.release(inner);
+                assert!(mutexes.iter().all(is_free));
+            }
+            ((), token)
+        });
+    }
+
+    /// Both values can be changed at once, and the changes stay.
+    #[test]
+    fn double_both() {
+        let (a, b) = (DriverMutex::new(1), DriverMutex::new(2));
+
+        with_init_token(|token| {
+            let (mut guard, token) = Mutex::lock_double(&a, &b, token);
+            let (first, second) = guard.both();
+            core::mem::swap(first, second.unwrap());
+            *guard.first() += 10;
+            ((), guard.release(token))
+        });
+
+        assert_eq!((a.into_inner(), b.into_inner()), (12, 1));
+    }
+
+    /// The same mutex twice is locked and released once, instead of waiting
+    /// for itself, and never hands out its value twice.
+    #[test]
+    fn double_same_mutex() {
+        let mutex = DriverMutex::new(0);
+
+        with_init_token(|token| {
+            let (mut guard, token) = Mutex::lock_double(&mutex, &mutex, token);
+            assert_eq!(mutex.counter.load(AtomicOrdering::Relaxed), 0);
+            assert!(guard.second().is_none());
+            assert!(guard.both().1.is_none());
+            *guard.first() += 1;
+
+            let token = guard.release(token);
+            assert!(is_free(&mutex));
+
+            // Still excludes, and can be taken again.
+            let (mut guard, token) = mutex.acquire(token);
+            assert!(!is_free(&mutex));
+            *guard += 1;
+            ((), guard.release(token))
+        });
+
+        assert_eq!(mutex.into_inner(), 2);
+    }
+
+    /// The mutex at the lower address is taken first, whichever way round
+    /// they are passed: with the higher one held elsewhere, a waiting
+    /// `lock_double` holds the lower one.
+    #[test]
+    fn double_locks_by_address() {
+        for swap in [false, true] {
+            let mutexes = [DriverMutex::new(()), DriverMutex::new(())];
+            let [low, high] = &mutexes;
+
+            // Checked at the end: a panic while a level is entered aborts.
+            let (low_taken, waiting) = thread::scope(|scope| {
+                with_init_token(|token| {
+                    let (high_guard, token) = high.acquire(token);
+
+                    let waiter = scope.spawn(move || {
+                        let (a, b) = if swap { (high, low) } else { (low, high) };
+                        with_init_token(|token| {
+                            let (guard, token) = Mutex::lock_double(a, b, token);
+                            ((), guard.release(token))
+                        })
+                    });
+
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while is_free(low) && Instant::now() < deadline {
+                        thread::yield_now();
+                    }
+                    let low_taken = !is_free(low);
+                    let waiting = !waiter.is_finished();
+
+                    let token = high_guard.release(token);
+                    waiter.join().unwrap();
+
+                    ((low_taken, waiting), token)
+                })
+            });
+
+            assert!(low_taken, "Lower address not locked first");
+            assert!(waiting, "Returned without the higher mutex");
+            assert!(mutexes.iter().all(is_free));
+        }
+    }
+
+    /// Works at every blocking level, not only `Driver`, and lower levels
+    /// can still be acquired under it, another pair included.
+    #[test]
+    fn double_nests_with_other_levels() {
+        let upper = [(); 2].map(|()| Mutex::<_, MutexEpilogueID>::new(0));
+        let lower = [(); 2].map(|()| DriverMutex::new(0));
+        let memory_management = MemoryManagementSpinlock::new(Spinlock::new(), 0);
+
+        let token = unsafe { RootToken::forge() };
+        let (mut upper_guard, token) = Mutex::lock_double(&upper[1], &upper[0], token);
+        let (mut lower_guard, token) = Mutex::lock_double(&lower[0], &lower[1], token);
+        let (mut memory_guard, token) = memory_management.acquire(token);
+
+        *upper_guard.first() += 1;
+        *lower_guard.first() += 2;
+        *memory_guard += 3;
+
+        let token = memory_guard.release(token);
+        let token = lower_guard.release(token);
+        let _: RootToken = upper_guard.release(token);
+
+        assert_eq!(upper.map(Mutex::into_inner), [0, 1]);
+        assert_eq!(lower.map(Mutex::into_inner), [2, 0]);
+    }
+
+    /// The token of a pair taken with an init token is one, too.
+    #[test]
+    fn double_keeps_init_token() {
+        let (a, b) = (DriverMutex::new(()), DriverMutex::new(()));
+
+        with_init_token(|token| {
+            let (guard, token) = Mutex::lock_double(&a, &b, token);
+            assert!(is_init(&token));
+            ((), guard.release(token))
+        });
+    }
+
+    /// Threads take pairs in every order, the same mutex twice and single
+    /// mutexes, all at once: nothing deadlocks, and no update is lost.
+    #[test]
+    fn stress_double() {
+        const NUM_THREADS: usize = 4;
+        const ITERATIONS: usize = 20_000;
+        const NUM_MUTEXES: usize = 3;
+        const INITIAL: isize = 1_000;
+
+        let mutexes = [(); NUM_MUTEXES].map(|()| DriverMutex::new(INITIAL));
+        let barrier = Barrier::new(NUM_THREADS);
+
+        thread::scope(|scope| {
+            for id in 0..NUM_THREADS {
+                let (mutexes, barrier) = (&mutexes, &barrier);
+                scope.spawn(move || {
+                    with_init_token(|mut token| {
+                        barrier.wait();
+                        for i in 0..ITERATIONS {
+                            // Every pair in both orders, those of a mutex with
+                            // itself included.
+                            let pair = (i + id) % (NUM_MUTEXES * NUM_MUTEXES);
+                            let (from, to) = (pair / NUM_MUTEXES, pair % NUM_MUTEXES);
+
+                            let (mut guard, inner) =
+                                Mutex::lock_double(&mutexes[from], &mutexes[to], token);
+                            let (from_value, to_value) = guard.both();
+                            assert_eq!(to_value.is_none(), from == to);
+                            if let Some(to_value) = to_value {
+                                *from_value -= 1;
+                                *to_value += 1;
+                            }
+                            token = guard.release(inner);
+
+                            let (mut guard, inner) = mutexes[to].acquire(token);
+                            *guard += 1;
+                            token = guard.release(inner);
+                        }
+                        ((), token)
+                    })
+                });
+            }
+        });
+
+        assert!(mutexes.iter().all(is_free));
+        let sum: isize = mutexes.map(Mutex::into_inner).iter().sum();
+        assert_eq!(
+            sum,
+            INITIAL * NUM_MUTEXES as isize + (NUM_THREADS * ITERATIONS) as isize
+        );
     }
 }
