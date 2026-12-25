@@ -2,9 +2,9 @@
 //!
 //! This module defines the strongly typed building blocks (inode number,
 //! file type, permission bits, ownership, timestamps, size, device number)
-//! that make up an [`Inode`]. The layouts follow the Linux/POSIX conventions
-//! so that concrete filesystems (e.g. the cpio based initrd) can map their
-//! on-disk metadata onto them without loss.
+//! that make up an inode's attributes, [`InodeAttr`]. The layouts follow the
+//! Linux/POSIX conventions, so that filesystems and archive formats (e.g. the
+//! cpio archive of the initrd) can map their metadata onto them without loss.
 
 use core::{ffi::c_ulong, fmt::Display};
 
@@ -395,31 +395,30 @@ impl Device {
     }
 }
 
-/// Filesystem-independent inode metadata.
+/// Filesystem-independent attributes of an inode: everything `stat` reports
+/// that may change over the inode's life.
 ///
-/// Concrete filesystems populate this from their own on-disk representation.
-pub struct Inode {
-    /// Inode number, unique within the owning filesystem.
-    ino: InodeNumber,
-    /// File type. Duplicates [`Mode::file_type`] and must stay consistent
-    /// with `mode`.
-    file_type: FileType,
+/// The inode number and the file type are not here: the number never changes
+/// and is kept by the inode itself, the type is part of [`mode`](Self::mode).
+/// Concrete filesystems fill this from their own on-disk representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InodeAttr {
     /// Permission bits, set-id/sticky flags and file type.
-    mode: Mode,
+    pub mode: Mode,
     /// Owning user.
-    uid: UID,
+    pub uid: UID,
     /// Owning group.
-    gid: GID,
+    pub gid: GID,
     /// Number of hard links.
-    links: LinkCount,
+    pub links: LinkCount,
     /// Last data modification time.
-    mtime: Time,
+    pub mtime: Time,
     /// Last inode status change time.
-    ctime: Time,
+    pub ctime: Time,
     /// Size in bytes.
-    size: Filesize,
+    pub size: Filesize,
     /// Device number; only meaningful for character and block devices.
-    dev: Device,
+    pub rdev: Device,
 }
 
 #[cfg(test)]

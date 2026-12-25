@@ -26,6 +26,7 @@ use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::fmt;
 use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
 use core::ptr::{self, NonNull};
 
 use crate::{
@@ -129,6 +130,22 @@ impl<T, A: Allocator<MemoryManagementLevelID>> LinkedList<T, A> {
     #[inline]
     pub fn allocator(&self) -> &A {
         &self.alloc
+    }
+
+    /// Consumes the empty list, returning its allocator, for one that has to be
+    /// given up itself, such as a [`Cache`](crate::mem::cache::Cache).
+    ///
+    /// # Panics
+    ///
+    /// If the list still holds elements. Use [`clear`](Self::clear) first.
+    pub fn into_allocator(self) -> A {
+        assert!(self.is_empty(), "The list still holds elements");
+
+        let this = ManuallyDrop::new(self);
+
+        // SAFETY: `this` is never used or dropped again, so the allocator is
+        // moved out of it once.
+        unsafe { ptr::read(&this.alloc) }
     }
 
     // --- accessors -----------------------------------------------------------
@@ -642,6 +659,7 @@ mod tests {
 
     use crate::{
         kernel::locking::{EpilogueLevel, RootToken},
+        mem::cache::Cache,
         utils::testing::HeapAllocator,
     };
 
@@ -982,5 +1000,24 @@ mod tests {
         core::mem::forget(token);
 
         drop(list);
+    }
+
+    /// A cache keeps the nodes of the elements that are gone, so it has to be
+    /// cleared after the list.
+    #[test]
+    fn into_allocator_returns_a_cache_to_clear() {
+        let (level, token) = EpilogueLevel::enter(unsafe { RootToken::forge() });
+
+        let mut list = LinkedList::new_in(Cache::<Node<u32>, _>::new_in(HeapAllocator));
+        let ((), token) = list.try_push_back(1, token).unwrap();
+        let (value, token) = list.pop_front(token);
+        assert_eq!(value, Some(1));
+
+        // Dropping the cache without clearing it would panic.
+        let mut cache = list.into_allocator();
+        let token = cache.clear(token);
+        drop(cache);
+
+        level.leave(token);
     }
 }

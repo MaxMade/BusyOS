@@ -17,7 +17,8 @@ use core::{
 use kernel_derive::lock_id;
 
 use super::{
-    Above, CanAcquire, Exclusive, LockId, PreviousToken, SchedulerLevelID, Token, level, lock_order,
+    Above, CanAcquire, Exclusive, LockId, MemoryManagementLevelID, PreviousToken, SchedulerLevelID,
+    Token, level, lock_order,
 };
 use crate::{
     kernel::{
@@ -54,6 +55,27 @@ enum Wait {
     OutOfMemory,
 }
 
+#[lock_id(DirOp)]
+pub struct MutexDirOpID;
+
+#[lock_id(Dentry)]
+pub struct MutexDentryID;
+
+#[lock_id(InodeCache)]
+pub struct MutexInodeCacheID;
+
+#[lock_id(InodeIo)]
+pub struct MutexInodeIoID;
+
+#[lock_id(PageCache)]
+pub struct MutexPageCacheID;
+
+#[lock_id(Folio)]
+pub struct MutexFolioID;
+
+#[lock_id(InodeAttr)]
+pub struct MutexInodeAttrID;
+
 #[lock_id(Driver)]
 pub struct MutexDriverID;
 
@@ -64,9 +86,9 @@ pub struct MutexDriverID;
 /// consumes both. A thread that finds the mutex taken spins for a while, and
 /// then blocks until the holder hands the mutex over.
 ///
-/// Only the levels above [`level::Scheduler`] may sleep. Of those, only
-/// `Driver` has a lock identity here: `Epilogue`, the top of the hierarchy,
-/// could only be taken with a bare root token.
+/// Only the levels above [`level::Scheduler`] may sleep. Of those, all but
+/// `Epilogue` have a lock identity here: the top of the hierarchy could only
+/// be taken with a bare root token.
 ///
 /// # Fairness
 ///
@@ -126,9 +148,34 @@ where
         }
     }
 
+    /// Frees the memory that blocking on the mutex has allocated.
+    ///
+    /// The mutex keeps the nodes of its queue for reuse, and cannot free them
+    /// when dropped. So call this before dropping a mutex that threads may have
+    /// waited for. It stays usable.
+    ///
+    /// `&mut self` proves no guards exist, and that nobody waits.
+    ///
+    /// # Token
+    ///
+    /// The `token` is consumed and returned.
+    pub fn free_nodes<Token>(&mut self, token: Token) -> Token
+    where
+        Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
+    {
+        let waiting = core::mem::replace(self.waiting.get_mut(), LinkedList::new_in(Cache::new()));
+
+        waiting.into_allocator().clear(token)
+    }
+
     /// Consumes the mutex, returning the inner value.
     ///
     /// Safe without a token: `self` by value proves no guards exist.
+    ///
+    /// # Panics
+    ///
+    /// If a thread has ever waited for the mutex. Call
+    /// [`free_nodes`](Self::free_nodes) first, unless that is ruled out.
     pub fn into_inner(self) -> T {
         self.data.into_inner()
     }
@@ -489,6 +536,27 @@ where
     }
 }
 
+/// Mutex at [`level::DirOp`]: a directory while its entries are read or changed.
+pub type DirOpMutex<T> = Mutex<T, MutexDirOpID>;
+
+/// Mutex at [`level::Dentry`]: name, parent, inode and children of a dentry.
+pub type DentryMutex<T> = Mutex<T, MutexDentryID>;
+
+/// Mutex at [`level::InodeCache`]: the inodes of a super block.
+pub type InodeCacheMutex<T> = Mutex<T, MutexInodeCacheID>;
+
+/// Mutex at [`level::InodeIo`]: excludes the writers of a file from each other.
+pub type InodeIoMutex<T> = Mutex<T, MutexInodeIoID>;
+
+/// Mutex at [`level::PageCache`]: the folios of a file.
+pub type PageCacheMutex<T> = Mutex<T, MutexPageCacheID>;
+
+/// Mutex at [`level::Folio`]: the contents of one folio.
+pub type FolioMutex<T> = Mutex<T, MutexFolioID>;
+
+/// Mutex at [`level::InodeAttr`]: the attributes of an inode.
+pub type InodeAttrMutex<T> = Mutex<T, MutexInodeAttrID>;
+
 /// Driver-level mutex: the blocking lock a driver holds while it waits for
 /// its device.
 pub type DriverMutex<T> = Mutex<T, MutexDriverID>;
@@ -556,6 +624,42 @@ mod tests {
         let token = driver_guard.release(token);
 
         assert_eq!(driver.into_inner(), 1);
+
+        epilogue_level.leave(token);
+    }
+
+    /// The levels of the VFS nest in their order, between `Epilogue` and
+    /// `Driver`.
+    #[test]
+    fn usage_vfs_levels() {
+        let (epilogue_level, token) = EpilogueLevel::enter(unsafe { RootToken::forge() });
+
+        let dir_op = DirOpMutex::new(());
+        let dentry = DentryMutex::new(());
+        let inode_cache = InodeCacheMutex::new(());
+        let inode_io = InodeIoMutex::new(());
+        let page_cache = PageCacheMutex::new(());
+        let folio = FolioMutex::new(());
+        let inode_attr = InodeAttrMutex::new(());
+        let driver = DriverMutex::new(());
+
+        let (dir_op_guard, token) = dir_op.acquire(token);
+        let (dentry_guard, token) = dentry.acquire(token);
+        let (inode_cache_guard, token) = inode_cache.acquire(token);
+        let (inode_io_guard, token) = inode_io.acquire(token);
+        let (page_cache_guard, token) = page_cache.acquire(token);
+        let (folio_guard, token) = folio.acquire(token);
+        let (inode_attr_guard, token) = inode_attr.acquire(token);
+        let (driver_guard, token) = driver.acquire(token);
+
+        let token = driver_guard.release(token);
+        let token = inode_attr_guard.release(token);
+        let token = folio_guard.release(token);
+        let token = page_cache_guard.release(token);
+        let token = inode_io_guard.release(token);
+        let token = inode_cache_guard.release(token);
+        let token = dentry_guard.release(token);
+        let token = dir_op_guard.release(token);
 
         epilogue_level.leave(token);
     }
@@ -829,5 +933,20 @@ mod tests {
             sum,
             INITIAL * NUM_MUTEXES as isize + (NUM_THREADS * ITERATIONS) as isize
         );
+    }
+
+    #[test]
+    fn free_nodes_keeps_the_value() {
+        let (epilogue_level, token) = EpilogueLevel::enter(unsafe { RootToken::forge() });
+
+        let mut mutex = DriverMutex::new(1);
+        let token = mutex.free_nodes(token);
+
+        let (mut guard, token) = mutex.acquire(token);
+        *guard += 1;
+        let token = guard.release(token);
+        assert_eq!(mutex.into_inner(), 2);
+
+        epilogue_level.leave(token);
     }
 }

@@ -144,6 +144,34 @@ impl RawHeader {
         Ok(result)
     }
 
+    /// Decodes several fields, see
+    /// [`ascii_hex_to_value`](Self::ascii_hex_to_value).
+    fn values<const N: usize>(fields: [&[u8; 8]; N]) -> Result<[u32; N], Error> {
+        let mut values = [0; N];
+        for (value, field) in values.iter_mut().zip(fields) {
+            *value = Self::ascii_hex_to_value(field)?;
+        }
+
+        Ok(values)
+    }
+
+    /// Decodes the mode.
+    fn mode(&self) -> Result<Mode, Error> {
+        let mode = Self::ascii_hex_to_value(&self.mode)?;
+
+        u16::try_from(mode)
+            .map(Mode::from_bits)
+            .map_err(|_| Error::BadMode)
+    }
+
+    /// Decodes a device number from its two fields.
+    fn device(major: &[u8; 8], minor: &[u8; 8]) -> Result<Device, Error> {
+        let major = Self::ascii_hex_to_value(major)?;
+        let minor = Self::ascii_hex_to_value(minor)?;
+
+        Device::try_new(major, minor).ok_or(Error::BadDevice)
+    }
+
     /// Reinterprets the start of `bytes` as a header.
     ///
     /// Neither the magic nor any field is validated.
@@ -164,7 +192,8 @@ impl RawHeader {
 pub struct Entry<'a> {
     /// Relative path of the file within the archive.
     path: &'a CStr,
-    /// Inode number; only unique within this archive.
+    /// Inode number; only unique within this archive, and there only together
+    /// with `dev`.
     ino: InodeNumber,
     /// File type and permissions.
     mode: Mode,
@@ -177,8 +206,10 @@ pub struct Entry<'a> {
     /// Modification time.
     mtime: Time,
     /// Size of `data` in bytes.
+    #[allow(dead_code)] // Read by tests only: `data` knows its length
     size: Filesize,
     /// Device containing the file on the system the archive was created on.
+    #[allow(dead_code)] // Read by tests only
     dev: Device,
     /// Device number of a character or block special file.
     rdev: Device,
@@ -206,28 +237,45 @@ impl<'a> Entry<'a> {
             return Err(Error::InvalidMagic);
         }
 
-        let ino = InodeNumber::new(RawHeader::ascii_hex_to_value(&raw_header.ino)?.into());
-        let mode = u16::try_from(RawHeader::ascii_hex_to_value(&raw_header.mode)?)
-            .map(Mode::from_bits)
-            .map_err(|_| Error::BadMode)?;
-        let uid = UID::new(RawHeader::ascii_hex_to_value(&raw_header.uid)?);
-        let gid = GID::new(RawHeader::ascii_hex_to_value(&raw_header.gid)?);
-        let links = LinkCount::new(RawHeader::ascii_hex_to_value(&raw_header.nlink)?);
-        let mtime = Time::seconds(RawHeader::ascii_hex_to_value(&raw_header.mtime)?.into());
-        let filesize = RawHeader::ascii_hex_to_value(&raw_header.filesize)? as usize;
-        let size = Filesize::new(filesize as i64);
-        let dev = Device::try_new(
-            RawHeader::ascii_hex_to_value(&raw_header.devmajor)?,
-            RawHeader::ascii_hex_to_value(&raw_header.devminor)?,
-        )
-        .ok_or(Error::BadDevice)?;
-        let rdev = Device::try_new(
-            RawHeader::ascii_hex_to_value(&raw_header.rdevmajor)?,
-            RawHeader::ascii_hex_to_value(&raw_header.rdevminor)?,
-        )
-        .ok_or(Error::BadDevice)?;
-        let namesize = RawHeader::ascii_hex_to_value(&raw_header.namesize)? as usize;
+        // All at once: in a debug build, every `?` here takes stack of its own.
+        let [ino, uid, gid, links, mtime, filesize, namesize] = RawHeader::values([
+            &raw_header.ino,
+            &raw_header.uid,
+            &raw_header.gid,
+            &raw_header.nlink,
+            &raw_header.mtime,
+            &raw_header.filesize,
+            &raw_header.namesize,
+        ])?;
+        let mode = raw_header.mode()?;
+        let dev = RawHeader::device(&raw_header.devmajor, &raw_header.devminor)?;
+        let rdev = RawHeader::device(&raw_header.rdevmajor, &raw_header.rdevminor)?;
+        let (path, data, rest) = Self::split(bytes, namesize as usize, filesize as usize)?;
 
+        let entry = Entry {
+            path,
+            ino: InodeNumber::new(ino.into()),
+            mode,
+            uid: UID::new(uid),
+            gid: GID::new(gid),
+            links: LinkCount::new(links),
+            mtime: Time::seconds(mtime.into()),
+            size: Filesize::new(filesize.into()),
+            dev,
+            rdev,
+            data,
+        };
+
+        Ok((entry, rest))
+    }
+
+    /// Splits the entry at the start of `bytes` into its path, its data and
+    /// what follows it, given the sizes from its header.
+    fn split(
+        bytes: &'a [u8],
+        namesize: usize,
+        filesize: usize,
+    ) -> Result<(&'a CStr, &'a [u8], &'a [u8]), Error> {
         // The path (including its NUL terminator) directly follows the
         // header; header and path together are padded to 4 bytes.
         let path_start = core::mem::size_of::<RawHeader>();
@@ -244,21 +292,52 @@ impl<'a> Entry<'a> {
         // The archive may end without padding the last entry.
         let next = data_end.next_multiple_of(4).min(bytes.len());
 
-        let entry = Entry {
-            path,
-            ino,
-            mode,
-            uid,
-            gid,
-            links,
-            mtime,
-            size,
-            dev,
-            rdev,
-            data,
-        };
+        Ok((path, data, &bytes[next..]))
+    }
 
-        Ok((entry, &bytes[next..]))
+    /// Relative path of the file within the archive.
+    pub fn path(&self) -> &'a CStr {
+        self.path
+    }
+
+    /// Inode number; only unique within this archive.
+    pub fn ino(&self) -> InodeNumber {
+        self.ino
+    }
+
+    /// File type and permissions.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Owning user.
+    pub fn uid(&self) -> UID {
+        self.uid
+    }
+
+    /// Owning group.
+    pub fn gid(&self) -> GID {
+        self.gid
+    }
+
+    /// Number of hard links.
+    pub fn links(&self) -> LinkCount {
+        self.links
+    }
+
+    /// Modification time.
+    pub fn mtime(&self) -> Time {
+        self.mtime
+    }
+
+    /// Device number of a character or block special file.
+    pub fn rdev(&self) -> Device {
+        self.rdev
+    }
+
+    /// File contents; the target path for symbolic links.
+    pub fn data(&self) -> &'a [u8] {
+        self.data
     }
 
     /// Whether this entry is the `TRAILER!!!` that terminates an archive.
@@ -268,6 +347,7 @@ impl<'a> Entry<'a> {
 }
 
 /// A `newc` cpio archive in memory, e.g. the initrd passed by the bootloader.
+#[allow(dead_code)] // Not used yet, see `Iterator` and `Entry::parse`
 pub struct CPIO<'a>(&'a [u8]);
 
 impl<'a> CPIO<'a> {
@@ -303,7 +383,7 @@ impl<'a> core::iter::Iterator for Iterator<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::fs::inode::FileType;
 
@@ -384,7 +464,7 @@ mod tests {
 
     /// Appends one newc entry (header, path and data, each padded to 4
     /// bytes) to `archive`.
-    fn push_entry(archive: &mut Vec<u8>, path: &str, mode: u32, mtime: u32, data: &[u8]) {
+    pub fn push_entry(archive: &mut Vec<u8>, path: &str, mode: u32, mtime: u32, data: &[u8]) {
         let fields = [
             0,                     // ino
             mode,                  // mode
@@ -412,7 +492,7 @@ mod tests {
         archive.resize(archive.len().next_multiple_of(4), 0);
     }
 
-    fn push_trailer(archive: &mut Vec<u8>) {
+    pub fn push_trailer(archive: &mut Vec<u8>) {
         push_entry(archive, "TRAILER!!!", 0, 0, &[]);
     }
 
@@ -525,7 +605,7 @@ mod tests {
     const CHECK: usize = 12;
 
     /// Overwrites header field `field` of the entry starting at `entry`.
-    fn set_field(archive: &mut [u8], entry: usize, field: usize, value: u32) {
+    pub fn set_field(archive: &mut [u8], entry: usize, field: usize, value: u32) {
         let start = entry + 6 + 8 * field;
         archive[start..start + 8].copy_from_slice(format!("{value:08X}").as_bytes());
     }

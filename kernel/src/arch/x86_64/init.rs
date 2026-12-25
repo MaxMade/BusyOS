@@ -13,7 +13,8 @@ use crate::driver::irq::IRQCapable;
 use crate::driver::module::Modules;
 use crate::driver::timer::{Timer as _, Timers};
 use crate::driver::x86_64::x2apic::X2Apic;
-use crate::kernel::bootinfo::BOOTINFO;
+use crate::fs::{initrd, vfs};
+use crate::kernel::bootinfo::{BOOTINFO, Bootinfo};
 use crate::kernel::core_local::{PerCPU, init_block_base};
 use crate::kernel::handler::Epilogue;
 use crate::kernel::locking::{Init, RootToken};
@@ -199,8 +200,35 @@ fn init_boot_core(token: InitToken) -> InitToken {
     // Setup timer
     token = init_timer(token);
 
+    // Create the root filesystem from the initrd
+    token = init_root(bootinfo, token);
+
     // Start the other cores, now that everything they rely on is in place
     crate::arch::x86_64::smp::start_other_cores(token)
+}
+
+/// Creates the root filesystem, filled from the initrd if there is one, and
+/// makes it the root directory of the system.
+///
+/// On the boot core only, before the others start, so that every core finds a
+/// root directory.
+///
+/// # Panics
+///
+/// If the root filesystem cannot be created: there is nothing to go on with.
+fn init_root(bootinfo: &Bootinfo, token: InitToken) -> InitToken {
+    // SAFETY: the bootloader passed `bootinfo`. It loaded the initrd into
+    // memory it does not report as free, so no allocator hands it out, and
+    // nothing writes to it.
+    let archive = unsafe { initrd::archive(bootinfo) };
+
+    match initrd::create_root(archive, token) {
+        TResult::Ok((root, token)) => {
+            vfs::set_root(root);
+            token
+        }
+        TResult::Err((error, _)) => panic!("Unable to create root filesystem: {}", error),
+    }
 }
 
 /// The token every core starts out with: its root token as an init one, which

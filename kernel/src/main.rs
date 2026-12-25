@@ -7,6 +7,7 @@
 
 pub mod arch;
 pub mod driver;
+pub mod fs;
 pub mod kernel;
 pub mod mem;
 pub mod sched;

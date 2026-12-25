@@ -10,6 +10,38 @@ pub enum Level {
     // Top half of interrupt handling, and the top of the hierarchy: kernel
     // code runs on it, see `Epilogue`, and only a `RootToken` enters it.
     Epilogue,
+    // The levels of the VFS, from here to `InodeAttr`. All are above `Driver`,
+    // as a filesystem calls into block drivers, and so are blocking locks. The
+    // locks are the mutexes of the same names, see `locking::mutex`.
+    //
+    // A directory while an operation looks up, creates or removes entries in
+    // it. An operation on two directories takes both with `lock_double`.
+    DirOp,
+    // A dentry: its name, parent, inode and children. Held briefly, and never
+    // two at once: whoever goes from one dentry to the next clones a handle
+    // on it and lets go of the first.
+    //
+    // Below `DirOp`, so an operation can bring the dentry cache in step before
+    // it lets go of the directory. Apart from it, so a lookup of a cached name
+    // does not wait for an operation that waits for a device.
+    Dentry,
+    // The inodes of a super block, by number.
+    //
+    // Below `Dentry`, as a dentry given up gives up its inode, too.
+    InodeCache,
+    // Writers of a file: write, append and truncate exclude each other.
+    InodeIo,
+    // The folios of a file, by the pages they cover. Held briefly, to find or
+    // add a folio.
+    PageCache,
+    // The contents of one folio, also while it is read from or written to a
+    // device.
+    Folio,
+    // The attributes of an inode, e.g. size, links and times. Held briefly.
+    //
+    // At the bottom of the VFS, so a filesystem can look up the size while it
+    // reads or writes a folio.
+    InodeAttr,
     // Device drivers, e.g. a driver's own state or the device it talks to.
     //
     // Below `Epilogue`, so the top half of an interrupt may take a driver's

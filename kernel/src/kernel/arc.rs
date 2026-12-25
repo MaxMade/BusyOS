@@ -41,19 +41,18 @@
 //! have to lock one of them for a moment, and an interrupt handler waiting for
 //! that lock on the same core would wait forever.
 //!
-//! # What is not here
+//! # Unsized values
 //!
-//! - **Unsized values.** `Arc<T>` is written for `T: ?Sized` throughout, but
-//!   only a sized `T` can be created: turning an `Arc<T>` into an
-//!   `Arc<dyn Trait>` needs `CoerceUnsized`, which is still unstable, and the
-//!   kernel enables no unstable features.
+//! Only a sized value can be put into an `Arc`, but the handle then coerces: an
+//! `Arc<T>` to an `Arc<dyn Trait>`, an `Arc<[T; N]>` to an `Arc<[T]>`, and a
+//! [`Weak`] likewise.
 
 use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::borrow::Borrow;
 use core::fmt;
 use core::marker::{PhantomData, Unsize};
-use core::mem::{self, ManuallyDrop, offset_of};
+use core::mem::{self, ManuallyDrop, MaybeUninit, offset_of};
 use core::ops::{CoerceUnsized, Deref};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU64, Ordering as AtomicOrdering, fence};
@@ -288,6 +287,51 @@ where
 {
 }
 
+impl<T, A: Allocator<MemoryManagementLevelID>> Arc<MaybeUninit<T>, A> {
+    /// Allocates the memory for a value that follows with
+    /// [`init`](Self::init).
+    ///
+    /// For a value that must not be dropped, as [`try_new_in`](Self::try_new_in)
+    /// does without memory: with this, it is created once there is some.
+    /// [`release`](Self::release) gives the memory up again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfMemory`] if `alloc` cannot serve the request; `alloc` is
+    /// dropped in that case.
+    ///
+    /// # Token
+    ///
+    /// The `token` is consumed and returned in both arms.
+    pub fn try_new_uninit_in<Token>(alloc: A, token: Token) -> TResult<Token, Self, Error>
+    where
+        Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
+    {
+        Self::try_new_in(MaybeUninit::uninit(), alloc, token)
+    }
+
+    /// Moves `value` into the memory. Cannot fail.
+    ///
+    /// # Panics
+    ///
+    /// If this is not the only handle.
+    pub fn init(self, value: T) -> Arc<T, A> {
+        let mut this = self;
+        this.get_mut().expect("The memory is shared").write(value);
+
+        // The count of `this` passes on to the handle returned.
+        let this = ManuallyDrop::new(this);
+
+        // `ArcInner` is `repr(C)` and `MaybeUninit<T>` has the layout of `T`, so
+        // both types of the block have the same layout. The value was
+        // initialised above.
+        Arc {
+            ptr: this.ptr.cast(),
+            phantom: PhantomData,
+        }
+    }
+}
+
 impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
     /// Puts `value` into a new allocation from `alloc` and returns the first
     /// handle on it.
@@ -369,10 +413,10 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
     /// Gives up this handle, handing the value back if it was the last one.
     ///
     /// Like [`release`](Arc::release), except that the last handle gets the
-    /// value instead of having it dropped.
-    /// Unlike [`try_unwrap`](Arc::try_unwrap), the handle is always given up,
-    /// so of all the handles given up this way, however many at once, exactly
-    /// one gets the value.
+    /// value instead of having it dropped. Unlike
+    /// [`try_unwrap`](Arc::try_unwrap), the handle is always given up, so of
+    /// all the handles given up this way, however many at once, exactly one
+    /// gets the value.
     ///
     /// # Token
     ///
@@ -1366,5 +1410,44 @@ mod tests {
                 arc.release(token)
             });
         }
+    }
+
+    #[test]
+    fn uninit_is_initialised_later() {
+        let (level, token) = EpilogueLevel::enter(unsafe { RootToken::forge() });
+
+        // Given up without a value
+        let TResult::Ok((arc, token)) =
+            Arc::<MaybeUninit<String>, _>::try_new_uninit_in(HeapAllocator, token)
+        else {
+            panic!("Out of memory");
+        };
+        let token = arc.release(token);
+
+        let TResult::Ok((arc, token)) = Arc::try_new_uninit_in(HeapAllocator, token) else {
+            panic!("Out of memory");
+        };
+        let arc = arc.init(String::from("value"));
+        assert_eq!((arc.as_str(), arc.strong_count()), ("value", 1));
+
+        let token = arc.release(token);
+        level.leave(token);
+    }
+
+    #[test]
+    #[should_panic(expected = "The memory is shared")]
+    fn init_refuses_shared_memory() {
+        let (level, token) = EpilogueLevel::enter(unsafe { RootToken::forge() });
+
+        let TResult::Ok((arc, token)) = Arc::try_new_uninit_in(HeapAllocator, token) else {
+            panic!("Out of memory");
+        };
+        // Neither the level guard nor the last handle may be dropped by the
+        // panic below, which would abort the test process.
+        core::mem::forget(arc.clone());
+        core::mem::forget(level);
+        core::mem::forget(token);
+
+        let _ = ManuallyDrop::new(arc.init(1));
     }
 }
