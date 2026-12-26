@@ -315,16 +315,18 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Arc<T, A> {
             .allocate(layout, token)
             .map(|ptr| ptr.cast::<ArcInner<T, A>>())?;
 
+        // Field by field rather than as a whole `ArcInner`, which would be put
+        // together on the stack first, with one more copy of a large value.
+        //
         // SAFETY: `ptr` is freshly allocated with the layout of an
-        // `ArcInner<T, A>` and owned by this call alone, so writing the whole
-        // inner into it initialises every field exactly once.
+        // `ArcInner<T, A>` and owned by this call alone, and this initialises
+        // every field exactly once.
         unsafe {
-            ptr.as_ptr().write(ArcInner {
-                counts: Counts::new(),
-                alloc,
-                data: value,
-            })
-        };
+            let inner = ptr.as_ptr();
+            (&raw mut (*inner).counts).write(Counts::new());
+            (&raw mut (*inner).alloc).write(alloc);
+            (&raw mut (*inner).data).write(value);
+        }
 
         TResult::Ok((
             Self {
