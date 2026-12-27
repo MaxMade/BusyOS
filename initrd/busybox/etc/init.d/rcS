@@ -1,0 +1,6 @@
+#!/bin/sh
+#
+# Run once by busybox init at boot.
+
+echo "Hello from $(uname -s)!"
+cat /etc/motd
