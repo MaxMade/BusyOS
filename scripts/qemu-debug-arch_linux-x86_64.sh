@@ -39,14 +39,14 @@ if [ -n "$INITRD" ]; then
   cp -- "$INITRD" "$BOOT_DIR/initrd.img"
 fi
 
-# Start tmux with QEMU+GDB
-tmux new-session -d -s busyos
-tmux send-keys -t busyos:0.0 "qemu-system-x86_64 -cpu max,+pdpe1gb -smp $CPU_NUM -m 2G \
+# Start tmux with QEMU and GDB, each in a window of its own
+tmux new-session -d -s busyos -n qemu
+tmux send-keys -t busyos:qemu "qemu-system-x86_64 -cpu max,+pdpe1gb -smp $CPU_NUM -m 2G \
     -drive if=pflash,format=raw,readonly=on,file=\"$ESP_DIR/OVMF_CODE.fd\" \
     -drive if=pflash,format=raw,readonly=on,file=\"$ESP_DIR/OVMF_VARS.fd\" \
     -drive format=raw,file=fat:rw:\"$ESP_DIR\" \
     -d int,cpu_reset,guest_errors -D qemu.log \
     -s -S $QEMU_FLAGS" Enter
-tmux split-window -h -t busyos:0
-tmux send-keys -t busyos:0.1 "gdb -ex 'target remote :1234'" Enter
+tmux new-window -t busyos: -n gdb
+tmux send-keys -t busyos:gdb "gdb -ex 'target remote :1234'" Enter
 tmux attach-session -t busyos
