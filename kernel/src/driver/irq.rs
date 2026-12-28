@@ -12,6 +12,8 @@
 //! epilogue then runs from a level that may still take the driver's own
 //! locks.
 
+use crate::kernel::tresult::TResult;
+
 #[cfg(target_arch = "x86_64")]
 use crate::{driver::x86_64::x2apic::X2Apic, kernel::arc::Arc};
 
@@ -43,7 +45,7 @@ pub trait IRQCapable: Module {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn enable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn enable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;
 
@@ -52,7 +54,7 @@ pub trait IRQCapable: Module {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn disable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn disable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;
 
@@ -61,7 +63,7 @@ pub trait IRQCapable: Module {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn irqs_enabled<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn irqs_enabled<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;
 
@@ -77,7 +79,7 @@ pub trait IRQCapable: Module {
     /// interrupt context, with interrupts masked, on top of whatever it
     /// interrupted, so it may only take locks at the `Prologue` level, which
     /// is what the bound asks for.
-    fn prologue<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn prologue<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken;
 
@@ -89,7 +91,7 @@ pub trait IRQCapable: Module {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn epilogue<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn epilogue<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<EpilogueLevelID as LockId>::Level> + PreviousToken;
 }
@@ -118,7 +120,7 @@ pub enum IRQCapableDriver {
 }
 
 impl Module for IRQCapableDriver {
-    fn init<Token>(_token: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(_token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -145,7 +147,7 @@ impl IRQCapable for IRQCapableDriver {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn enable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn enable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -161,7 +163,7 @@ impl IRQCapable for IRQCapableDriver {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn disable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn disable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -178,7 +180,7 @@ impl IRQCapable for IRQCapableDriver {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn irqs_enabled<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn irqs_enabled<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -194,7 +196,7 @@ impl IRQCapable for IRQCapableDriver {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn prologue<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn prologue<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -210,7 +212,7 @@ impl IRQCapable for IRQCapableDriver {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn epilogue<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn epilogue<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<EpilogueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -279,7 +281,7 @@ impl InterruptVectorTable {
         vector: InterruptVector,
         driver: IRQCapableDriver,
         token: Token,
-    ) -> Result<(Option<IRQCapableDriver>, Token), (Errno, Token)>
+    ) -> TResult<Token, Option<IRQCapableDriver>, Errno>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -292,7 +294,7 @@ impl InterruptVectorTable {
         }
 
         let token = vector_table.release();
-        Ok((None, token))
+        TResult::Ok((None, token))
     }
 
     /// Returns a handle on the driver in charge of `vector`, or [`None`] if no
@@ -366,7 +368,7 @@ pub trait InterruptController: Module {
         &self,
         vector: InterruptVector,
         token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    ) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken;
 
@@ -386,14 +388,14 @@ pub trait InterruptController: Module {
         &self,
         vector: InterruptVector,
         token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    ) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (driver, token) = match INTERRUPT_VECTOR_TABLE.driver_for(vector, token) {
             (Some(driver), token) => (driver, token),
             (None, token) => {
-                return Err((Errno::EINVAL, token));
+                return TResult::Err((Errno::EINVAL, token));
             }
         };
 
@@ -415,14 +417,14 @@ pub trait InterruptController: Module {
         &self,
         vector: InterruptVector,
         token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    ) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (driver, token) = match INTERRUPT_VECTOR_TABLE.driver_for(vector, token) {
             (Some(driver), token) => (driver, token),
             (None, token) => {
-                return Err((Errno::EINVAL, token));
+                return TResult::Err((Errno::EINVAL, token));
             }
         };
 
@@ -444,14 +446,14 @@ pub trait InterruptController: Module {
         &self,
         vector: InterruptVector,
         token: Token,
-    ) -> Result<(bool, Token), (Errno, Token)>
+    ) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (driver, token) = match INTERRUPT_VECTOR_TABLE.driver_for(vector, token) {
             (Some(driver), token) => (driver, token),
             (None, token) => {
-                return Err((Errno::EINVAL, token));
+                return TResult::Err((Errno::EINVAL, token));
             }
         };
 
@@ -487,7 +489,7 @@ impl Module for InterruptControllerDriver {
     /// # Panics
     ///
     /// Always.
-    fn init<Token>(_: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(_: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -506,11 +508,7 @@ impl Module for InterruptControllerDriver {
 
 impl InterruptController for InterruptControllerDriver {
     /// Forwards to the concrete chip, see [`InterruptController::acknowledge`].
-    fn acknowledge<Token>(
-        &self,
-        vector: InterruptVector,
-        token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    fn acknowledge<Token>(&self, vector: InterruptVector, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -561,7 +559,7 @@ impl InterruptControllers {
     pub fn register<Token>(
         driver: InterruptControllerDriver,
         token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    ) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -577,7 +575,7 @@ impl InterruptControllers {
             }
         }
 
-        Ok(ic.release())
+        TResult::Ok(((), ic.release()))
     }
 
     /// Walks every registered interrupt controller.

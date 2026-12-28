@@ -26,6 +26,7 @@
 //! Frames are never given back: the heap only ever grows, and a block freed to
 //! it coalesces and stays.
 
+use crate::kernel::tresult::TResult;
 use core::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use core::{alloc::Layout, ptr::NonNull};
 
@@ -40,11 +41,11 @@ use crate::{
         locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
         ticketlock::{MemoryManagementTicketlock, Ticketlock},
     },
+    mem::allocator::{Allocator, Error},
     mem::{
         buddy_allocator::BuddyAllocator,
         page_frames::{PAGE_FRAMES, PageFrames},
     },
-    utils::allocator::{Allocator, Error},
 };
 
 /// Size of the pool the heap starts out on.
@@ -133,11 +134,7 @@ unsafe impl Allocator<MemoryManagementLevelID> for Heap {
     ///
     /// [`Error::OutOfMemory`] if no page size is large enough for `layout`, or
     /// if [`PAGE_FRAMES`] has no frame of one that is.
-    fn allocate<Token>(
-        &self,
-        layout: Layout,
-        token: Token,
-    ) -> Result<(NonNull<u8>, Token), (Error, Token)>
+    fn allocate<Token>(&self, layout: Layout, token: Token) -> TResult<Token, NonNull<u8>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -147,7 +144,7 @@ unsafe impl Allocator<MemoryManagementLevelID> for Heap {
             if let Ok(mem) = heap.allocate(layout) {
                 let mem: NonNull<u8> = mem.cast::<u8>();
                 let token = heap.release(token);
-                return Ok((mem, token));
+                return TResult::Ok((mem, token));
             }
 
             // The heap has nothing left that fits, so grow it by one page
@@ -185,7 +182,7 @@ unsafe impl Allocator<MemoryManagementLevelID> for Heap {
             // grow into this allocation.
             let Some((page_frame, size)) = frame else {
                 let token = heap.release(token);
-                return Err((Error::OutOfMemory, token));
+                return TResult::Err((Error::OutOfMemory, token));
             };
 
             // SAFETY: the frame has just been allocated, so it is free

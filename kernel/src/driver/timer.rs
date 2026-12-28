@@ -12,6 +12,8 @@
 //! when the interrupt comes, and the two halves it is then handled in are
 //! the ones every driver has.
 
+use crate::kernel::tresult::TResult;
+
 #[cfg(target_arch = "x86_64")]
 use crate::{driver::x86_64::x2apic::X2Apic, kernel::arc::Arc};
 
@@ -79,7 +81,7 @@ pub trait Timer: IRQCapable {
         interval: NanoSeconds,
         peridoc: bool,
         token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    ) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;
 
@@ -122,7 +124,7 @@ impl Module for TimerDriver {
     /// # Panics
     ///
     /// Always.
-    fn init<Token>(_: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(_: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -144,7 +146,7 @@ impl Module for TimerDriver {
 // the handle forwards that part too.
 impl IRQCapable for TimerDriver {
     /// Forwards to the concrete timer, see [`IRQCapable::enable_irqs`].
-    fn enable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn enable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -155,7 +157,7 @@ impl IRQCapable for TimerDriver {
     }
 
     /// Forwards to the concrete timer, see [`IRQCapable::disable_irqs`].
-    fn disable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn disable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -166,7 +168,7 @@ impl IRQCapable for TimerDriver {
     }
 
     /// Forwards to the concrete timer, see [`IRQCapable::irqs_enabled`].
-    fn irqs_enabled<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn irqs_enabled<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -177,7 +179,7 @@ impl IRQCapable for TimerDriver {
     }
 
     /// Forwards to the concrete timer, see [`IRQCapable::prologue`].
-    fn prologue<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn prologue<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -188,7 +190,7 @@ impl IRQCapable for TimerDriver {
     }
 
     /// Forwards to the concrete timer, see [`IRQCapable::epilogue`].
-    fn epilogue<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn epilogue<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<EpilogueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -206,7 +208,7 @@ impl Timer for TimerDriver {
         interval: NanoSeconds,
         peridoc: bool,
         token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    ) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -250,22 +252,22 @@ impl Timers {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn register<Token>(driver: TimerDriver, token: Token) -> Result<Token, (Errno, Token)>
+    pub fn register<Token>(driver: TimerDriver, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (mut timers, token) = TIMERS.acquire(token);
 
         let token = match timers.0.try_push_back(driver, token) {
-            Ok(token) => token,
-            Err((error, token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, token)) => {
                 let token = timers.release(token);
                 let errno = error.to_errno();
-                return Err((errno, token));
+                return TResult::Err((errno, token));
             }
         };
 
-        Ok(timers.release(token))
+        TResult::Ok(((), timers.release(token)))
     }
 
     /// Walks every registered timer, in the order they registered.

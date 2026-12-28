@@ -31,6 +31,7 @@
 //! rather than this set. An *empty* set that was filled once still owns its
 //! table and still has to be cleared.
 
+use crate::kernel::tresult::TResult;
 use core::borrow::Borrow;
 use core::fmt;
 use core::hash::{BuildHasher, Hash};
@@ -41,8 +42,8 @@ use crate::{
         hashmap::{DefaultHashBuilder, HashMap},
         locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
     },
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// An unordered set of `T`, backed by a [`HashMap`].
@@ -86,10 +87,7 @@ impl<T> HashSet<T, DefaultHashBuilder, Heap> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_with_capacity<Token>(
-        capacity: usize,
-        token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_with_capacity<Token>(capacity: usize, token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -135,14 +133,11 @@ impl<T, A: Allocator<MemoryManagementLevelID>> HashSet<T, DefaultHashBuilder, A>
         capacity: usize,
         alloc: A,
         token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    ) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
-        match HashMap::try_with_capacity_in(capacity, alloc, token) {
-            Ok((inner, token)) => Ok((Self { inner }, token)),
-            Err(error) => Err(error),
-        }
+        HashMap::try_with_capacity_in(capacity, alloc, token).map(|inner| Self { inner })
     }
 }
 
@@ -240,7 +235,7 @@ impl<T, S, A: Allocator<MemoryManagementLevelID>> HashSet<T, S, A> {
         &mut self,
         additional: usize,
         token: Token,
-    ) -> Result<Token, (Error, Token)>
+    ) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -301,18 +296,13 @@ impl<T: Hash + Eq, S: BuildHasher, A: Allocator<MemoryManagementLevelID>> HashSe
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_insert<Token>(
-        &mut self,
-        value: T,
-        token: Token,
-    ) -> Result<(bool, Token), (Error, Token)>
+    pub fn try_insert<Token>(&mut self, value: T, token: Token) -> TResult<Token, bool, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
-        match self.inner.try_insert(value, (), token) {
-            Ok((old, token)) => Ok((old.is_some(), token)),
-            Err(error) => Err(error),
-        }
+        self.inner
+            .try_insert(value, (), token)
+            .map(|old| old.is_some())
     }
 
     /// Takes `value` out of the set, returning whether it was there.
@@ -445,8 +435,8 @@ mod tests {
         let mut set: HashSet<u32> = HashSet::new();
 
         let token = match set.try_insert(0, token) {
-            Ok((_, token)) => token,
-            Err((_, token)) => token,
+            TResult::Ok((_, token)) => token,
+            TResult::Err((_, token)) => token,
         };
 
         set.clear(token)
@@ -462,8 +452,8 @@ mod tests {
     macro_rules! insert {
         ($set:expr, $value:expr, $token:expr) => {
             match $set.try_insert($value, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_insert() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_insert() returned an allocation error"),
             }
         };
     }
@@ -615,8 +605,8 @@ mod tests {
 
         let (mut set, mut token): (TestSet<u32>, _) =
             match HashSet::try_with_capacity_in(16, HeapAllocator, token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_with_capacity_in() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_with_capacity_in() returned an allocation error"),
             };
 
         let capacity = set.capacity();

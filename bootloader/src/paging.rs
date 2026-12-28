@@ -1,3 +1,4 @@
+use busyos::kernel::tresult::TResult;
 use core::ffi::c_void;
 
 use busyos::{
@@ -12,9 +13,7 @@ use busyos::{
 pub struct UEFIPageFrameAllocator;
 
 impl PageFrameAllocator for UEFIPageFrameAllocator {
-    fn allocate<Token>(
-        token: Token,
-    ) -> Result<(PhysicalAddress<c_void>, Token), (PagingError, Token)>
+    fn allocate<Token>(token: Token) -> TResult<Token, PhysicalAddress<c_void>, PagingError>
     where
         Token: CanAcquire<Memory> + PreviousToken,
     {
@@ -26,11 +25,11 @@ impl PageFrameAllocator for UEFIPageFrameAllocator {
         ) {
             Ok(mem) => PhysicalAddress::new(mem.as_ptr().cast()),
             Err(_) => {
-                return Err((PagingError::OutOfMemory, token));
+                return TResult::Err((PagingError::OutOfMemory, token));
             }
         };
 
-        Ok((phys_addr, token))
+        TResult::Ok((phys_addr, token))
     }
 
     unsafe fn deallocate<Token>(_: PhysicalAddress<c_void>, token: Token) -> Token
@@ -53,8 +52,8 @@ where
     Token: CanAcquire<MemoryManagement> + PreviousToken,
 {
     match unsafe { Paging::temporary_upper_half(token) } {
-        Ok((paging, token)) => (paging, token),
-        Err((error, _)) => {
+        TResult::Ok((paging, token)) => (paging, token),
+        TResult::Err((error, _)) => {
             panic!("Unable to prepare page tables for hand-over: {}", error);
         }
     }

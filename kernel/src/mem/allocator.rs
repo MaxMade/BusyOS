@@ -17,6 +17,7 @@
 //! at or above that level, and they receive it back after each call, allowing
 //! the borrow checker to enforce the ordering statically.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::fmt::Display;
 use core::ptr::NonNull;
@@ -63,6 +64,13 @@ impl ToErrno for Error {
     }
 }
 
+/// Lets `?` turn this error into an [`Errno`].
+impl From<Error> for Errno {
+    fn from(error: Error) -> Self {
+        error.to_errno()
+    }
+}
+
 /// A minimal, fallible, token-aware allocator interface.
 ///
 /// This trait is the kernel's single abstraction over heap allocators. It is
@@ -99,11 +107,7 @@ pub unsafe trait Allocator<ID: LockId> {
     ///
     /// The `token` is consumed and returned in both the `Ok` and `Err` arms.
     /// The caller must thread the returned token through subsequent operations.
-    fn allocate<Token>(
-        &self,
-        layout: Layout,
-        token: Token,
-    ) -> Result<(NonNull<u8>, Token), (Error, Token)>
+    fn allocate<Token>(&self, layout: Layout, token: Token) -> TResult<Token, NonNull<u8>, Error>
     where
         Token: CanAcquire<ID::Level> + PreviousToken;
 
@@ -135,11 +139,7 @@ pub unsafe trait Allocator<ID: LockId> {
 // are preserved by the inner A.
 unsafe impl<ID: LockId, A: Allocator<ID> + ?Sized> Allocator<ID> for &A {
     #[inline]
-    fn allocate<Token>(
-        &self,
-        layout: Layout,
-        token: Token,
-    ) -> Result<(NonNull<u8>, Token), (Error, Token)>
+    fn allocate<Token>(&self, layout: Layout, token: Token) -> TResult<Token, NonNull<u8>, Error>
     where
         Token: CanAcquire<ID::Level> + PreviousToken,
     {

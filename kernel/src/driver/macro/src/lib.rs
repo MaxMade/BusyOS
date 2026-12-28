@@ -166,8 +166,8 @@ pub fn module(input: TokenStream) -> TokenStream {
 
             let crate::kernel::locking::Init(token) =
                 match <#driver as crate::driver::module::Module>::init(token) {
-                    Ok(token) => token,
-                    Err((_errno, token)) => {
+                    crate::kernel::tresult::TResult::Ok(((), token)) => token,
+                    crate::kernel::tresult::TResult::Err((_errno, token)) => {
                         // TODO(@MaxMade): At least try to log the error...
                         token
                     }

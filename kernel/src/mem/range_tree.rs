@@ -16,13 +16,14 @@
 //! - `Length`: the type used for sizes (e.g. `u64`, `usize`).
 
 use crate::arch::generic::paging::{PhysicalAddress, VirtualAddress};
-use crate::utils::allocator::{Allocator, Error as AllocatorError};
+use crate::kernel::tresult::TResult;
+use crate::mem::allocator::{Allocator, Error as AllocatorError};
 use core::cmp::Ordering;
 use core::fmt::{Debug, Display, Pointer};
 use core::ops::{Add, Sub};
 
 use crate::kernel::locking::{CanAcquire, LockId, PreviousToken};
-use crate::utils::rbtree::set::RbTreeSet;
+use crate::kernel::rbtree::set::RbTreeSet;
 
 /// A half-open interval `[base, base + length[`.
 ///
@@ -636,7 +637,7 @@ where
         &mut self,
         range: Range<Base, Length>,
         token: Token,
-    ) -> Result<Token, (AllocatorError, Token)>
+    ) -> TResult<Token, (), AllocatorError>
     where
         Token: CanAcquire<ID::Level> + PreviousToken,
     {
@@ -666,7 +667,7 @@ where
                     let failure;
                     (failure, token) = self.0.try_insert(range, token)?;
                     assert!(!failure);
-                    return Ok(token);
+                    return TResult::Ok(((), token));
                 }
             };
         }
@@ -677,7 +678,7 @@ where
         &mut self,
         range: Range<Base, Length>,
         token: Token,
-    ) -> Result<Token, (AllocatorError, Token)>
+    ) -> TResult<Token, (), AllocatorError>
     where
         Token: CanAcquire<ID::Level> + PreviousToken,
     {
@@ -701,7 +702,7 @@ where
                     SplittedRange::None => {
                         // The query completely covered the stored entry;
                         // nothing survives.
-                        Ok(token)
+                        TResult::Ok(((), token))
                     }
                     SplittedRange::Original(_) => {
                         // The query had no overlap with the stored entry.
@@ -712,7 +713,7 @@ where
                     SplittedRange::One(range) => {
                         let (present, token) = self.0.try_insert(range, token)?;
                         assert!(!present);
-                        Ok(token)
+                        TResult::Ok(((), token))
                     }
                     SplittedRange::Two(range_0, range_1) => {
                         let (present, token) = self.0.try_insert(range_0, token)?;
@@ -721,13 +722,13 @@ where
                         let (present, token) = self.0.try_insert(range_1, token)?;
                         assert!(!present);
 
-                        Ok(token)
+                        TResult::Ok(((), token))
                     }
                 }
             }
             None => {
                 // No stored entry overlaps the query — nothing to do.
-                Ok(token)
+                TResult::Ok(((), token))
             }
         }
     }
@@ -787,7 +788,8 @@ mod tests {
         ($tree:expr, $base:expr, $len:expr, $tok:expr) => {
             $tree
                 .add(Range::new($base as u64, $len as u64), $tok)
-                .unwrap_or_else(|_| panic!("add() returned AllocError"))
+                .expect("add() returned AllocError")
+                .1
         };
     }
 
@@ -795,7 +797,8 @@ mod tests {
         ($tree:expr, $base:expr, $len:expr, $tok:expr) => {
             $tree
                 .remove(Range::new($base as u64, $len as u64), $tok)
-                .unwrap_or_else(|_| panic!("remove() returned AllocError"))
+                .expect("remove() returned AllocError")
+                .1
         };
     }
 

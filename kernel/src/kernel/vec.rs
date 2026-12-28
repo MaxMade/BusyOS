@@ -29,7 +29,7 @@
 //! vector that still holds elements *or* a block has to be given to
 //! [`clear`](Vec::clear) before it goes out of scope, and dropping one that was
 //! not panics rather than leaking the block. Note the difference to
-//! [`RbTree`](crate::utils::rbtree::RbTree) and
+//! [`RbTree`](crate::kernel::rbtree::RbTree) and
 //! [`LinkedList`](crate::kernel::linked_list::LinkedList), which only hold
 //! memory while they hold elements: an *empty* `Vec` with capacity left over —
 //! after [`truncate`](Vec::truncate), [`pop`](Vec::pop) or
@@ -42,6 +42,7 @@
 //! reports a [`capacity`](Vec::capacity) of `usize::MAX` and only counts its
 //! elements, so that dropping them still runs their [`Drop`].
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::fmt;
 use core::marker::PhantomData;
@@ -51,8 +52,8 @@ use core::slice;
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// Number of elements the first allocation holds.
@@ -118,10 +119,7 @@ impl<T> Vec<T, Heap> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_with_capacity<Token>(
-        capacity: usize,
-        token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_with_capacity<Token>(capacity: usize, token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -166,7 +164,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
         capacity: usize,
         alloc: A,
         token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    ) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -174,10 +172,8 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
 
         // Nothing was allocated on failure, and the vector is empty, so
         // dropping it here is allowed.
-        match vec.try_reserve(capacity, token) {
-            Ok(token) => Ok((vec, token)),
-            Err(error) => Err(error),
-        }
+        let ((), token) = vec.try_reserve(capacity, token)?;
+        TResult::Ok((vec, token))
     }
 
     /// Returns the number of elements.
@@ -256,19 +252,19 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
         &mut self,
         additional: usize,
         token: Token,
-    ) -> Result<Token, (Error, Token)>
+    ) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         // A length past `usize::MAX` cannot be reached, let alone allocated.
         let Some(required) = self.len.checked_add(additional) else {
-            return Err((Error::OutOfMemory, token));
+            return TResult::Err((Error::OutOfMemory, token));
         };
 
         // Also the way out for a zero-sized element type, whose capacity is
         // `usize::MAX` and needs no block behind it.
         if required <= self.cap {
-            return Ok(token);
+            return TResult::Ok(((), token));
         }
 
         // Doubling keeps a series of pushes at amortised `O(1)`; `required`
@@ -276,13 +272,13 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
         let new_cap = required.max(self.cap.saturating_mul(2)).max(MIN_CAPACITY);
 
         let Ok(new_layout) = Layout::array::<T>(new_cap) else {
-            return Err((Error::OutOfMemory, token));
+            return TResult::Err((Error::OutOfMemory, token));
         };
 
-        let (new_ptr, token) = match self.alloc.allocate(new_layout, token) {
-            Ok((ptr, token)) => (ptr.cast::<T>(), token),
-            Err(error) => return Err(error),
-        };
+        let (new_ptr, token) = self
+            .alloc
+            .allocate(new_layout, token)
+            .map(|ptr| ptr.cast::<T>())?;
 
         // SAFETY: the new block holds at least `len` elements and the two
         // blocks are distinct, so this moves the elements into it; the old
@@ -300,7 +296,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
         self.ptr = new_ptr;
         self.cap = new_cap;
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     // --- adding and removing -------------------------------------------------
@@ -315,14 +311,11 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_push<Token>(&mut self, value: T, token: Token) -> Result<Token, (Error, Token)>
+    pub fn try_push<Token>(&mut self, value: T, token: Token) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
-        let token = match self.try_reserve(1, token) {
-            Ok(token) => token,
-            Err(error) => return Err(error),
-        };
+        let ((), token) = self.try_reserve(1, token)?;
 
         // SAFETY: the slot at `len` is inside the block per the reservation
         // above, and uninitialised, so writing to it initialises it without
@@ -331,7 +324,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
 
         self.len += 1;
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Takes the last element out, or returns `None` if the vector is empty.
@@ -369,16 +362,13 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
         index: usize,
         value: T,
         token: Token,
-    ) -> Result<Token, (Error, Token)>
+    ) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         assert!(index <= self.len, "Vec::insert(...) index out of bounds");
 
-        let token = match self.try_reserve(1, token) {
-            Ok(token) => token,
-            Err(error) => return Err(error),
-        };
+        let ((), token) = self.try_reserve(1, token)?;
 
         // SAFETY: `index <= len` and the block holds one more element than
         // `len` per the reservation, so source and destination of the shift are
@@ -392,7 +382,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
 
         self.len += 1;
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Takes the element at `index` out, shifting everything after it one slot
@@ -565,14 +555,11 @@ impl<T: Copy, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
         &mut self,
         values: &[T],
         token: Token,
-    ) -> Result<Token, (Error, Token)>
+    ) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
-        let token = match self.try_reserve(values.len(), token) {
-            Ok(token) => token,
-            Err(error) => return Err(error),
-        };
+        let ((), token) = self.try_reserve(values.len(), token)?;
 
         // SAFETY: the reservation made room for `values.len()` more elements
         // past `len`, and `values` is borrowed from elsewhere, so the two
@@ -588,7 +575,7 @@ impl<T: Copy, A: Allocator<MemoryManagementLevelID>> Vec<T, A> {
 
         self.len += values.len();
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 }
 
@@ -685,8 +672,8 @@ mod tests {
         let mut vec: Vec<u32> = Vec::new();
 
         let token = match vec.try_push(0, token) {
-            Ok(token) => token,
-            Err((_, token)) => token,
+            TResult::Ok(((), token)) => token,
+            TResult::Err((_, token)) => token,
         };
 
         vec.clear(token)
@@ -707,8 +694,8 @@ mod tests {
     macro_rules! push {
         ($vec:expr, $value:expr, $token:expr) => {
             match $vec.try_push($value, $token) {
-                Ok(token) => token,
-                Err(_) => panic!("try_push() returned an allocation error"),
+                TResult::Ok(((), token)) => token,
+                TResult::Err(_) => panic!("try_push() returned an allocation error"),
             }
         };
     }
@@ -717,8 +704,8 @@ mod tests {
     macro_rules! insert {
         ($vec:expr, $index:expr, $value:expr, $token:expr) => {
             match $vec.try_insert($index, $value, $token) {
-                Ok(token) => token,
-                Err(_) => panic!("try_insert() returned an allocation error"),
+                TResult::Ok(((), token)) => token,
+                TResult::Err(_) => panic!("try_insert() returned an allocation error"),
             }
         };
     }
@@ -727,8 +714,8 @@ mod tests {
     macro_rules! extend {
         ($vec:expr, $values:expr, $token:expr) => {
             match $vec.try_extend_from_slice($values, $token) {
-                Ok(token) => token,
-                Err(_) => panic!("try_extend_from_slice() returned an allocation error"),
+                TResult::Ok(((), token)) => token,
+                TResult::Err(_) => panic!("try_extend_from_slice() returned an allocation error"),
             }
         };
     }
@@ -737,8 +724,8 @@ mod tests {
     macro_rules! with_capacity {
         ($capacity:expr, $token:expr) => {
             match Vec::try_with_capacity_in($capacity, HeapAllocator, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_with_capacity_in() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_with_capacity_in() returned an allocation error"),
             }
         };
     }

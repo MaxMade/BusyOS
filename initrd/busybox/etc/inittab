@@ -1,0 +1,3 @@
+# Read by busybox init: <tty>::<action>:<command>
+::sysinit:/etc/init.d/rcS
+::respawn:/bin/sh

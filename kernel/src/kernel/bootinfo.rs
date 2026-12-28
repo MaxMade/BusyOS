@@ -8,7 +8,7 @@ use crate::arch::generic::paging::{PhysicalAddress, VirtualAddress};
 use crate::driver::framebuffer::{
     Configuration as FramebufferConfiguration, Format as FramebufferFormat,
 };
-use crate::utils::range_tree::Range;
+use crate::mem::range_tree::Range;
 
 /// Pages the bootloader reserves below 1 MiB for starting the other cores.
 ///
@@ -66,6 +66,12 @@ pub struct Bootinfo {
 
     /// Size of the kernel ELF file in physical memory.
     pub kernel_elf_size: usize,
+
+    /// Physical address of the initial ramdisk, or null if none was provided.
+    pub initrd_start: PhysicalAddress<c_void>,
+
+    /// Size of the initial ramdisk in bytes, zero if none was provided.
+    pub initrd_size: usize,
 
     /// Physical address of the kernel's symbol table, see [`KernelSymbol`].
     pub kernel_symbols: PhysicalAddress<KernelSymbol>,
@@ -130,6 +136,8 @@ impl Default for Bootinfo {
             kernel_start_symbol: VirtualAddress::null(),
             kernel_elf_start: PhysicalAddress::null(),
             kernel_elf_size: 0,
+            initrd_start: PhysicalAddress::null(),
+            initrd_size: 0,
             kernel_symbols: PhysicalAddress::null(),
             kernel_symbols_len: 0,
             ap_trampoline: PhysicalAddress::null(),

@@ -1,5 +1,6 @@
 //! A thread of execution and the state kept for it while it does not run.
 
+use crate::kernel::tresult::TResult;
 use core::{
     cell::UnsafeCell,
     ffi::c_void,
@@ -154,7 +155,7 @@ impl Thread {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_new<Token>(ty: ThreadType, token: Token) -> Result<(Self, Token), (Errno, Token)>
+    pub fn try_new<Token>(ty: ThreadType, token: Token) -> TResult<Token, Self, Errno>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -171,7 +172,7 @@ impl Thread {
 
         let frames = match frames {
             Ok(frames) => frames,
-            Err(error) => return Err((error.to_errno(), token)),
+            Err(error) => return TResult::Err((error.to_errno(), token)),
         };
 
         // SAFETY: the frames have just been allocated, out of the direct map,
@@ -187,7 +188,7 @@ impl Thread {
         let mut thread = unsafe { Self::new(ty, top) };
         *thread.owned_kernel_stack.get_mut() = Some(frames);
 
-        Ok((thread, token))
+        TResult::Ok((thread, token))
     }
 
     /// Creates a thread of type `ty` with a fresh identity, on the kernel

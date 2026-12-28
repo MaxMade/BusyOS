@@ -32,7 +32,9 @@ use core::ops::{Deref, DerefMut};
 
 use crate::arch::CPU;
 use crate::arch::generic::cpu::{CPU as _, InterruptState};
-use crate::kernel::locking::{CanAcquire, HierarchicalLock, LockId, PreviousToken, level};
+use crate::kernel::locking::{
+    CanAcquire, HierarchicalLock, LockId, PreviousToken, level, lock_order,
+};
 
 /// A data-carrying hierarchical lock that masks interrupts while held.
 ///
@@ -121,6 +123,44 @@ where
             Ok(PrologueWriteGuard { lock: self, state })
         } else {
             Err(CPU::restore_interrupts(state))
+        }
+    }
+
+    /// Exclusive access to two locks at once, with interrupts disabled.
+    ///
+    /// Disables interrupts first, then acquires both locks in the order of
+    /// their addresses, see
+    /// [`Lock::lock_double`](crate::kernel::locking::Lock::lock_double).
+    /// If `first` and `second` are the same lock, it is locked once, and
+    /// there is no second value. The caller's token is stored inside the
+    /// guard and recovered by [`PrologueDoubleGuard::release`].
+    pub fn lock_double<'a, From>(
+        first: &'a Self,
+        second: &'a Self,
+        token: From,
+    ) -> PrologueDoubleGuard<'a, T, L, From>
+    where
+        From: CanAcquire<level::Prologue> + PreviousToken,
+    {
+        let second = (!core::ptr::eq(first, second)).then_some(second);
+
+        // See `acquire` for why the order matters.
+        let state = CPU::disable_interrupts(token);
+
+        let (low, high) = lock_order(first, second);
+        // SAFETY: as in `acquire`, and between the two the hierarchy is
+        // proven by their order.
+        unsafe {
+            low.raw.raw_lock();
+            if let Some(high) = high {
+                high.raw.raw_lock();
+            }
+        }
+
+        PrologueDoubleGuard {
+            first,
+            second,
+            state,
         }
     }
 
@@ -220,6 +260,68 @@ where
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: exclusive lock held; `&mut self` ensures uniqueness.
         unsafe { &mut *self.lock.data.get() }
+    }
+}
+
+/// Exclusive data guard of two locks, see [`PrologueLock::lock_double`].
+///
+/// Holds the interrupt state and the caller's token for as long as the locks
+/// are held. Release explicitly via [`PrologueDoubleGuard::release`].
+pub struct PrologueDoubleGuard<'a, T, L, From>
+where
+    L: HierarchicalLock,
+    From: CanAcquire<level::Prologue> + PreviousToken,
+{
+    first: &'a PrologueLock<T, L>,
+    /// `None` if it is the same lock as `first`, which is then held once.
+    second: Option<&'a PrologueLock<T, L>>,
+    state: InterruptState<From>,
+}
+
+impl<'a, T, L, From> PrologueDoubleGuard<'a, T, L, From>
+where
+    L: HierarchicalLock,
+    From: CanAcquire<level::Prologue> + PreviousToken,
+{
+    /// The value of the lock passed first.
+    pub fn first(&mut self) -> &mut T {
+        self.both().0
+    }
+
+    /// The value of the lock passed second, or `None` if it is the same lock
+    /// as the first.
+    pub fn second(&mut self) -> Option<&mut T> {
+        self.both().1
+    }
+
+    /// Both values at once, as [`first`](Self::first) and
+    /// [`second`](Self::second) return them.
+    pub fn both(&mut self) -> (&mut T, Option<&mut T>) {
+        // SAFETY: exclusive hold of both; `&mut self` ensures uniqueness, and
+        // `second` is never the same lock as `first`.
+        unsafe {
+            (
+                &mut *self.first.data.get(),
+                self.second.map(|second| &mut *second.data.get()),
+            )
+        }
+    }
+
+    /// Unlocks both, restores the previous interrupt state and returns the
+    /// token that was consumed by [`PrologueLock::lock_double`].
+    pub fn release(self) -> From {
+        let (low, high) = lock_order(self.first, self.second);
+        // SAFETY: this guard exists only because `lock_double` took the locks
+        // exclusively, and it is consumed here, so each is unlocked once.
+        unsafe {
+            if let Some(high) = high {
+                high.raw.raw_unlock();
+            }
+            low.raw.raw_unlock();
+        }
+
+        // See `PrologueWriteGuard::release`.
+        CPU::restore_interrupts(self.state)
     }
 }
 

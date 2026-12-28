@@ -12,6 +12,7 @@
 //! - [`Table`] ties a concrete table type to its signature and provides the
 //!   shared validation logic.
 
+use crate::kernel::tresult::TResult;
 use core::{fmt::Display, slice};
 
 use driver_macro::module;
@@ -221,7 +222,7 @@ impl Module for Acpi {
     /// Panics if the boot information does not contain a valid RSDP, or if the
     /// XSDT it refers to fails validation. Both indicate firmware that the
     /// kernel cannot make sense of, so there is nothing to fall back to.
-    fn init<Token>(token: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -265,8 +266,8 @@ impl Module for Acpi {
         // Register driver
         let driver;
         (driver, token) = match Arc::try_new(acpi, token) {
-            Ok(success) => success,
-            Err((error, _)) => {
+            TResult::Ok(success) => success,
+            TResult::Err((error, _)) => {
                 panic!("Unable to create sharable ACPI driver instance: {}", error);
             }
         };
@@ -276,13 +277,13 @@ impl Module for Acpi {
         token = handle.release(t);
 
         token = match Modules::register(ModuleDriver::Acpi(driver), token) {
-            Ok(token) => token,
-            Err((error, _)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, _)) => {
                 panic!("Unable to register ACPI driver instance: {}", error);
             }
         };
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// See [`Module::name`].
@@ -345,8 +346,8 @@ impl Acpi {
         }
 
         token = match self.x2apic_lapic_ids.try_push_back(lapic_id, token) {
-            Ok(token) => token,
-            Err((error, _)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, _)) => {
                 panic!("Unable to register x2apic LAPIC ID: {}", error);
             }
         };

@@ -17,6 +17,7 @@
 //! - [`Paging`] is the architecture-generic interface for manipulating
 //!   hardware page tables.
 
+use crate::kernel::tresult::TResult;
 use core::ffi::c_void;
 use core::fmt::Display;
 
@@ -280,6 +281,13 @@ impl ToErrno for Error {
     }
 }
 
+/// Lets `?` turn this error into an [`Errno`].
+impl From<Error> for Errno {
+    fn from(error: Error) -> Self {
+        error.to_errno()
+    }
+}
+
 impl core::error::Error for Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         None
@@ -435,7 +443,7 @@ pub trait PageFrameAllocator {
     ///
     /// The frame is aligned to its own size, which is what a page table entry
     /// requires of it.
-    fn allocate<Token>(token: Token) -> Result<(PhysicalAddress<c_void>, Token), (Error, Token)>
+    fn allocate<Token>(token: Token) -> TResult<Token, PhysicalAddress<c_void>, Error>
     where
         Token: CanAcquire<level::Memory> + PreviousToken;
 
@@ -556,7 +564,7 @@ pub trait Paging<PFA: PageFrameAllocator> {
         caching_mode: CachingMode,
         size: PageSize,
         token: Token,
-    ) -> Result<(Option<(PhysicalAddress<T>, PageSize)>, Token), (Error, Token)>
+    ) -> TResult<Token, Option<(PhysicalAddress<T>, PageSize)>, Error>
     where
         Token: CanAcquire<level::MemoryManagement> + PreviousToken;
 
@@ -578,7 +586,7 @@ pub trait Paging<PFA: PageFrameAllocator> {
         &mut self,
         virt_addr: VirtualAddress<T>,
         token: Token,
-    ) -> Result<(PhysicalAddress<T>, PageSize, Token), (Error, Token)>
+    ) -> TResult<Token, (PhysicalAddress<T>, PageSize), Error>
     where
         Token: CanAcquire<level::MemoryManagement> + PreviousToken;
 

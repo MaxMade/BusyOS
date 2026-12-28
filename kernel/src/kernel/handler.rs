@@ -1,3 +1,4 @@
+use crate::kernel::tresult::TResult;
 use crate::{
     arch::{
         CPU, InterruptStackFrame, InterruptVector,
@@ -173,8 +174,8 @@ impl<Token: CanAcquire<<EpilogueLevelID as LockId>::Level> + PreviousToken> Epil
             unsafe { CPU::raw_enable_interrupts() };
 
             let token = match driver.epilogue(token) {
-                Ok(token) => token,
-                Err((error, token)) => {
+                TResult::Ok(((), token)) => token,
+                TResult::Err((error, token)) => {
                     printkln!(
                         LogLevel::Error,
                         "Failed {}::epilogue(): {}",
@@ -226,8 +227,8 @@ impl<Token: CanAcquire<<EpilogueLevelID as LockId>::Level> + PreviousToken> Epil
                 unsafe { CPU::raw_enable_interrupts() };
 
                 token = match driver.epilogue(token) {
-                    Ok(token) => token,
-                    Err((error, token)) => {
+                    TResult::Ok(((), token)) => token,
+                    TResult::Err((error, token)) => {
                         printkln!(
                             LogLevel::Error,
                             "Failed {}::epilogue(): {}",
@@ -292,11 +293,11 @@ pub fn handler(vector: InterruptVector, _stack_frame: *mut InterruptStackFrame) 
 
     // Execute prologue
     let epilogue_required = match driver.prologue(token) {
-        Ok((epilogue_required, t)) => {
+        TResult::Ok((epilogue_required, t)) => {
             token = t;
             epilogue_required
         }
-        Err((errno, t)) => {
+        TResult::Err((errno, t)) => {
             printkln!(
                 LogLevel::Error,
                 "Failed {}::prologue() (Interrupt vector: {}): {}",
@@ -313,8 +314,8 @@ pub fn handler(vector: InterruptVector, _stack_frame: *mut InterruptStackFrame) 
         token = match InterruptControllers::get(token) {
             (Some(interrupt_controller), token) => {
                 match interrupt_controller.acknowledge(vector, token) {
-                    Ok(token) => token,
-                    Err((errno, _)) => {
+                    TResult::Ok(((), token)) => token,
+                    TResult::Err((errno, _)) => {
                         panic!(
                             "Failed {}::acknowledge() (Interrupt vector: {}): {}",
                             interrupt_controller.name(),

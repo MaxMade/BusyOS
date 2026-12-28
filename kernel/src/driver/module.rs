@@ -1,3 +1,4 @@
+use crate::kernel::tresult::TResult;
 use crate::{
     driver::{acpi::acpi::Acpi, framebuffer::Framebuffer, ksymbols::KSymbols},
     kernel::{
@@ -45,22 +46,22 @@ impl Modules {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn register<Token>(module: ModuleDriver, token: Token) -> Result<Token, (Errno, Token)>
+    pub fn register<Token>(module: ModuleDriver, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (mut modules, token) = MODULES.acquire(token);
 
         let token = match modules.0.try_push_back(module, token) {
-            Ok(token) => token,
-            Err((error, token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, token)) => {
                 let token = modules.release(token);
                 let errno = error.to_errno();
-                return Err((errno, token));
+                return TResult::Err((errno, token));
             }
         };
 
-        Ok(modules.release(token))
+        TResult::Ok(((), modules.release(token)))
     }
 
     /// Runs the `init` callback of every driver built into the kernel.
@@ -125,7 +126,7 @@ pub trait Module: Send + Sync {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn init<Token>(token: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;

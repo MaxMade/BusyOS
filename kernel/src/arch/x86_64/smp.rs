@@ -12,6 +12,7 @@
 //! its temporary stack, so the next one may only be started once the previous
 //! one has [`started`](Trampoline::started).
 
+use crate::kernel::tresult::TResult;
 use core::ptr;
 
 use crate::{
@@ -181,7 +182,7 @@ where
     Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
 {
     match PIT::try_wait(MilliSeconds::from(ms), token) {
-        Ok(token) | Err((_, token)) => token,
+        TResult::Ok(((), token)) | TResult::Err((_, token)) => token,
     }
 }
 

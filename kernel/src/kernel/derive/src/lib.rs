@@ -6,6 +6,8 @@
 //!   `CanAcquire<Epilogue>` implies `CanAcquire<MemoryManagement>`, so
 //!   generic code only ever names the highest level it needs.
 //! - At most one lock per level per thread (tokens are consumed on acquire).
+//!   The one exception is `lock_double`, which takes two locks of the same
+//!   identity in one step, ordered by address.
 //! - Release happens in exact reverse order (previous token embedded in type).
 //! - Tokens can only be released through the lock identity that minted them.
 //! - Shared holds are counted at the type level: returning to a higher
@@ -645,6 +647,29 @@ pub fn derive_locking(input: TokenStream) -> TokenStream {
         }
 
         // ==============================================================
+        // Two locks of one level
+        // ==============================================================
+
+        /// The order in which `lock_double` takes two locks: by ascending
+        /// address, so whichever way round they are passed, it is the same.
+        ///
+        /// Nobody ever waits for a lock while holding one of the same level
+        /// at a higher address, so no cycle of waiters can form.
+        pub(crate) fn lock_order<'a, L>(
+            first: &'a L,
+            second: Option<&'a L>,
+        ) -> (&'a L, Option<&'a L>) {
+            match second {
+                Some(second)
+                    if ::core::ptr::from_ref(second) < ::core::ptr::from_ref(first) =>
+                {
+                    (second, Some(first))
+                }
+                second => (first, second),
+            }
+        }
+
+        // ==============================================================
         // RAII data-carrying lock wrapper
         // ==============================================================
 
@@ -733,6 +758,43 @@ pub fn derive_locking(input: TokenStream) -> TokenStream {
             {
                 let token = HierarchicalLockExt::try_acquire(&self.raw, token)?;
                 Ok((WriteGuard { lock: self }, token))
+            }
+
+            /// Exclusive access to two locks at once.
+            ///
+            /// Locks in the order of their addresses, whichever way round
+            /// they are passed, so two callers that take the same two cannot
+            /// deadlock. [`DoubleGuard::first`] and [`DoubleGuard::second`]
+            /// follow the arguments, not that order.
+            ///
+            /// `first` and `second` may be the same lock. It is then locked
+            /// once, and there is no second value.
+            ///
+            /// Returns one token for both: only [`DoubleGuard::release`]
+            /// gives them up, together.
+            pub fn lock_double<'a, From>(
+                first: &'a Self,
+                second: &'a Self,
+                _token: From,
+            ) -> (DoubleGuard<'a, T, L>, Token<L::Id, From, Exclusive>)
+            where
+                From: CanAcquire<<L::Id as LockId>::Level>,
+            {
+                let second = (!::core::ptr::eq(first, second)).then_some(second);
+
+                let (low, high) = lock_order(first, second);
+                // SAFETY: hierarchy proven by the consumed token, and between
+                // the two by their order; the forged token corresponds to the
+                // locks, both of identity `L::Id`, acquired here.
+                let token = unsafe {
+                    low.raw.raw_lock();
+                    if let Some(high) = high {
+                        high.raw.raw_lock();
+                    }
+                    Token::forge()
+                };
+
+                (DoubleGuard { first, second }, token)
             }
 
             /// Exclusive access to a lock another context acquired and
@@ -841,6 +903,62 @@ pub fn derive_locking(input: TokenStream) -> TokenStream {
             fn deref_mut(&mut self) -> &mut T {
                 // SAFETY: exclusive lock held; `&mut self` ensures uniqueness.
                 unsafe { &mut *self.lock.data.get() }
+            }
+        }
+
+        /// Exclusive data guard of two locks, see [`Lock::lock_double`].
+        ///
+        /// Release explicitly via [`DoubleGuard::release`], together with
+        /// the level token.
+        pub struct DoubleGuard<'a, T, L: HierarchicalLock> {
+            first: &'a Lock<T, L>,
+            /// `None` if it is the same lock as `first`, which is then held
+            /// once.
+            second: Option<&'a Lock<T, L>>,
+        }
+
+        impl<'a, T, L: HierarchicalLock> DoubleGuard<'a, T, L> {
+            /// The value of the lock passed first.
+            pub fn first(&mut self) -> &mut T {
+                self.both().0
+            }
+
+            /// The value of the lock passed second, or `None` if it is the
+            /// same lock as the first.
+            pub fn second(&mut self) -> Option<&mut T> {
+                self.both().1
+            }
+
+            /// Both values at once, as [`first`](Self::first) and
+            /// [`second`](Self::second) return them.
+            pub fn both(&mut self) -> (&mut T, Option<&mut T>) {
+                // SAFETY: exclusive hold of both; `&mut self` ensures
+                // uniqueness, and `second` is never the same lock as `first`.
+                unsafe {
+                    (
+                        &mut *self.first.data.get(),
+                        self.second.map(|second| &mut *second.data.get()),
+                    )
+                }
+            }
+
+            /// Unlocks both, consuming the guard and the level token,
+            /// recovering the previous-level token.
+            pub fn release<P: PreviousToken>(
+                self,
+                _token: Token<L::Id, P, Exclusive>,
+            ) -> P {
+                let (low, high) = lock_order(self.first, self.second);
+                // SAFETY: consumed token and guard prove both locks are held;
+                // `P` was embedded at acquire time and is still held by this
+                // thread.
+                unsafe {
+                    if let Some(high) = high {
+                        high.raw.raw_unlock();
+                    }
+                    low.raw.raw_unlock();
+                    P::forge_previous()
+                }
             }
         }
 

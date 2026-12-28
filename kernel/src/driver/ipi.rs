@@ -8,6 +8,8 @@
 //! the hardware's addresses: turning one into the other is the driver's
 //! business.
 
+use crate::kernel::tresult::TResult;
+
 #[cfg(target_arch = "x86_64")]
 use crate::driver::x86_64::x2apic::X2Apic;
 
@@ -56,12 +58,7 @@ pub trait IPICapable: IRQCapable {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn send<Token>(
-        &self,
-        target: CPUSet,
-        mode: Mode,
-        token: Token,
-    ) -> Result<Token, (Errno, Token)>
+    fn send<Token>(&self, target: CPUSet, mode: Mode, token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken;
@@ -92,7 +89,7 @@ impl Module for IPIDriver {
     /// # Panics
     ///
     /// Always.
-    fn init<Token>(_: Token) -> Result<Token, (Errno, Token)>
+    fn init<Token>(_: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -113,7 +110,7 @@ impl Module for IPIDriver {
 // driver's method, handing `token` along.
 impl IRQCapable for IPIDriver {
     /// Forwards to the concrete driver, see [`IRQCapable::enable_irqs`].
-    fn enable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn enable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -124,7 +121,7 @@ impl IRQCapable for IPIDriver {
     }
 
     /// Forwards to the concrete driver, see [`IRQCapable::disable_irqs`].
-    fn disable_irqs<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn disable_irqs<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -135,7 +132,7 @@ impl IRQCapable for IPIDriver {
     }
 
     /// Forwards to the concrete driver, see [`IRQCapable::irqs_enabled`].
-    fn irqs_enabled<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn irqs_enabled<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
@@ -146,7 +143,7 @@ impl IRQCapable for IPIDriver {
     }
 
     /// Forwards to the concrete driver, see [`IRQCapable::prologue`].
-    fn prologue<Token>(&self, token: Token) -> Result<(bool, Token), (Errno, Token)>
+    fn prologue<Token>(&self, token: Token) -> TResult<Token, bool, Errno>
     where
         Token: CanAcquire<<PrologueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -157,7 +154,7 @@ impl IRQCapable for IPIDriver {
     }
 
     /// Forwards to the concrete driver, see [`IRQCapable::epilogue`].
-    fn epilogue<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn epilogue<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<EpilogueLevelID as LockId>::Level> + PreviousToken,
     {
@@ -170,7 +167,7 @@ impl IRQCapable for IPIDriver {
 
 impl IPICapable for IPIDriver {
     /// Forwards to the concrete driver, see [`IPICapable::send`].
-    fn send<Token>(&self, target: CPUSet, mode: Mode, token: Token) -> Result<Token, (Errno, Token)>
+    fn send<Token>(&self, target: CPUSet, mode: Mode, token: Token) -> TResult<Token, (), Errno>
     where
         Self: Sized,
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
@@ -202,22 +199,22 @@ impl IPIs {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn register<Token>(driver: IPIDriver, token: Token) -> Result<Token, (Errno, Token)>
+    pub fn register<Token>(driver: IPIDriver, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<DriverLevelID as LockId>::Level> + PreviousToken,
     {
         let (mut ipis, token) = IPIS.acquire(token);
 
         let token = match ipis.0.try_push_back(driver, token) {
-            Ok(token) => token,
-            Err((error, token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, token)) => {
                 let token = ipis.release(token);
                 let errno = error.to_errno();
-                return Err((errno, token));
+                return TResult::Err((errno, token));
             }
         };
 
-        Ok(ipis.release(token))
+        TResult::Ok(((), ipis.release(token)))
     }
 
     /// Walks every registered driver, in the order they registered.

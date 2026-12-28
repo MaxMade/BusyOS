@@ -1,5 +1,6 @@
 //! The scheduler interface and the per-core state it works with.
 
+use crate::kernel::tresult::TResult;
 use crate::{
     arch::{CPU, generic::cpu::CPU as _},
     core_local,
@@ -49,14 +50,14 @@ where
 {
     epilogue.execute(|token| -> ((), Token) {
         let (mut idle, token) = match Thread::try_new(ThreadType::Idle, token) {
-            Ok(result) => result,
-            Err((error, _)) => panic!("Unable to create idle thread: {}", error),
+            TResult::Ok(result) => result,
+            TResult::Err((error, _)) => panic!("Unable to create idle thread: {}", error),
         };
         CPU::context_prepare(&mut idle, idle_thread, 0);
 
         let (idle, token) = match Arc::try_new(idle, token) {
-            Ok(result) => result,
-            Err((error, _)) => panic!("Unable to create idle thread: {}", error),
+            TResult::Ok(result) => result,
+            TResult::Err((error, _)) => panic!("Unable to create idle thread: {}", error),
         };
 
         // SAFETY: the boot stack is this core's alone, and the boot context
@@ -64,8 +65,8 @@ where
         let boot = unsafe { Thread::new(ThreadType::Kernel, CPU::boot_stack_top()) };
 
         let (boot, token) = match Arc::try_new(boot, token) {
-            Ok(result) => result,
-            Err((error, _)) => panic!("Unable to create boot thread: {}", error),
+            TResult::Ok(result) => result,
+            TResult::Err((error, _)) => panic!("Unable to create boot thread: {}", error),
         };
 
         let token = match CURRENT.set(token, boot) {
@@ -137,7 +138,7 @@ pub trait Scheduler {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn enqueue<Token>(&self, thread: Arc<Thread>, token: Token) -> Result<Token, (Errno, Token)>
+    fn enqueue<Token>(&self, thread: Arc<Thread>, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken;
 
@@ -158,7 +159,7 @@ pub trait Scheduler {
         &self,
         thread: Arc<Thread>,
         token: Token,
-    ) -> Result<(Arc<Thread>, Token), (Arc<Thread>, Errno, Token)>
+    ) -> TResult<Token, Arc<Thread>, (Arc<Thread>, Errno)>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken;
 
@@ -176,7 +177,7 @@ pub trait Scheduler {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn schedule<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn schedule<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken;
 
@@ -279,7 +280,7 @@ impl SchedulerDriver {
     /// The `token` is consumed and returned in both arms.
     ///
     /// [`Module::init`]: crate::driver::module::Module::init
-    pub fn register<Token>(self, token: Token) -> Result<Token, (Self, Errno, Token)>
+    pub fn register<Token>(self, token: Token) -> TResult<Token, (), (Self, Errno)>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
     {
@@ -287,12 +288,12 @@ impl SchedulerDriver {
 
         if scheduler.is_some() {
             let token = scheduler.release(token);
-            return Err((self, Errno::EEXISTS, token));
+            return TResult::Err(((self, Errno::EEXISTS), token));
         }
 
         *scheduler = Some(self);
 
-        Ok(scheduler.release(token))
+        TResult::Ok(((), scheduler.release(token)))
     }
 
     /// Returns a handle on the kernel's scheduler, or [`None`] if none has
@@ -320,7 +321,7 @@ impl Scheduler for SchedulerDriver {
     type LockedToken<From: PreviousToken> = <RoundRobin as Scheduler>::LockedToken<From>;
 
     /// Forwards to the concrete scheduler, see [`Scheduler::enqueue`].
-    fn enqueue<Token>(&self, thread: Arc<Thread>, token: Token) -> Result<Token, (Errno, Token)>
+    fn enqueue<Token>(&self, thread: Arc<Thread>, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
     {
@@ -334,7 +335,7 @@ impl Scheduler for SchedulerDriver {
         &self,
         thread: Arc<Thread>,
         token: Token,
-    ) -> Result<(Arc<Thread>, Token), (Arc<Thread>, Errno, Token)>
+    ) -> TResult<Token, Arc<Thread>, (Arc<Thread>, Errno)>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
     {
@@ -344,7 +345,7 @@ impl Scheduler for SchedulerDriver {
     }
 
     /// Forwards to the concrete scheduler, see [`Scheduler::schedule`].
-    fn schedule<Token>(&self, token: Token) -> Result<Token, (Errno, Token)>
+    fn schedule<Token>(&self, token: Token) -> TResult<Token, (), Errno>
     where
         Token: CanAcquire<<SchedulerLevelID as LockId>::Level> + PreviousToken,
     {

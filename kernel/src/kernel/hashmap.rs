@@ -46,6 +46,7 @@
 //! [`try_with_capacity`](HashMap::try_with_capacity) — still owns its table and
 //! still has to be cleared.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::borrow::Borrow;
 use core::fmt;
@@ -58,8 +59,8 @@ use core::slice;
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// Number of buckets the first allocation holds.
@@ -216,10 +217,7 @@ impl<K, V> HashMap<K, V, DefaultHashBuilder, Heap> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_with_capacity<Token>(
-        capacity: usize,
-        token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    pub fn try_with_capacity<Token>(capacity: usize, token: Token) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -263,7 +261,7 @@ impl<K, V, A: Allocator<MemoryManagementLevelID>> HashMap<K, V, DefaultHashBuild
         capacity: usize,
         alloc: A,
         token: Token,
-    ) -> Result<(Self, Token), (Error, Token)>
+    ) -> TResult<Token, Self, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -271,10 +269,8 @@ impl<K, V, A: Allocator<MemoryManagementLevelID>> HashMap<K, V, DefaultHashBuild
 
         // Nothing was allocated on failure, and the map is empty, so dropping
         // it here is allowed.
-        match map.try_reserve(capacity, token) {
-            Ok(token) => Ok((map, token)),
-            Err(error) => Err(error),
-        }
+        let ((), token) = map.try_reserve(capacity, token)?;
+        TResult::Ok((map, token))
     }
 }
 
@@ -395,22 +391,22 @@ impl<K, V, S, A: Allocator<MemoryManagementLevelID>> HashMap<K, V, S, A> {
         &mut self,
         additional: usize,
         token: Token,
-    ) -> Result<Token, (Error, Token)>
+    ) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         // A map of more than `usize::MAX` entries cannot be reached, let alone
         // allocated.
         let Some(required) = self.len.checked_add(additional) else {
-            return Err((Error::OutOfMemory, token));
+            return TResult::Err((Error::OutOfMemory, token));
         };
 
         if required <= self.capacity() {
-            return Ok(token);
+            return TResult::Ok(((), token));
         }
 
         let Some(buckets) = Self::buckets_for(required) else {
-            return Err((Error::OutOfMemory, token));
+            return TResult::Err((Error::OutOfMemory, token));
         };
 
         self.try_rehash(buckets, token)
@@ -430,20 +426,20 @@ impl<K, V, S, A: Allocator<MemoryManagementLevelID>> HashMap<K, V, S, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    fn try_rehash<Token>(&mut self, buckets: usize, token: Token) -> Result<Token, (Error, Token)>
+    fn try_rehash<Token>(&mut self, buckets: usize, token: Token) -> TResult<Token, (), Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         debug_assert!(buckets.is_power_of_two() && buckets > self.len);
 
         let Ok(layout) = Layout::array::<Bucket<K, V>>(buckets) else {
-            return Err((Error::OutOfMemory, token));
+            return TResult::Err((Error::OutOfMemory, token));
         };
 
-        let (ptr, token) = match self.alloc.allocate(layout, token) {
-            Ok((ptr, token)) => (ptr.cast::<Bucket<K, V>>(), token),
-            Err(error) => return Err(error),
-        };
+        let (ptr, token) = self
+            .alloc
+            .allocate(layout, token)
+            .map(|ptr| ptr.cast::<Bucket<K, V>>())?;
 
         // SAFETY: the block holds `buckets` buckets, none of them initialised
         // yet, so writing to each initialises the whole table without dropping
@@ -495,7 +491,7 @@ impl<K, V, S, A: Allocator<MemoryManagementLevelID>> HashMap<K, V, S, A> {
         self.cap = buckets;
         self.tombstones = 0;
 
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     // --- removing ------------------------------------------------------------
@@ -745,7 +741,7 @@ impl<K: Hash + Eq, V, S: BuildHasher, A: Allocator<MemoryManagementLevelID>> Has
         key: K,
         value: V,
         token: Token,
-    ) -> Result<(Option<V>, Token), (Error, Token)>
+    ) -> TResult<Token, Option<V>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -754,7 +750,7 @@ impl<K: Hash + Eq, V, S: BuildHasher, A: Allocator<MemoryManagementLevelID>> Has
         if let Some(index) = self.find(hash, &key) {
             let stored = self.entry_at_mut(index).1;
 
-            return Ok((Some(mem::replace(stored, value)), token));
+            return TResult::Ok((Some(mem::replace(stored, value)), token));
         }
 
         // The key is new, so it needs a bucket of its own. Markers count
@@ -764,13 +760,11 @@ impl<K: Hash + Eq, V, S: BuildHasher, A: Allocator<MemoryManagementLevelID>> Has
             // Sized for the entries alone, so a table whose room went to
             // markers is cleaned rather than doubled.
             let Some(buckets) = Self::buckets_for(self.len + 1) else {
-                return Err((Error::OutOfMemory, token));
+                return TResult::Err((Error::OutOfMemory, token));
             };
 
-            match self.try_rehash(buckets, token) {
-                Ok(token) => token,
-                Err(error) => return Err(error),
-            }
+            let ((), token) = self.try_rehash(buckets, token)?;
+            token
         } else {
             token
         };
@@ -796,7 +790,7 @@ impl<K: Hash + Eq, V, S: BuildHasher, A: Allocator<MemoryManagementLevelID>> Has
             self.tombstones -= 1;
         }
 
-        Ok((None, token))
+        TResult::Ok((None, token))
     }
 
     /// Takes the entry for `key` out, returning its value, or `None` if there
@@ -992,8 +986,8 @@ mod tests {
         let mut map: HashMap<u32, u32> = HashMap::new();
 
         let token = match map.try_insert(0, 0, token) {
-            Ok((_, token)) => token,
-            Err((_, token)) => token,
+            TResult::Ok((_, token)) => token,
+            TResult::Err((_, token)) => token,
         };
 
         map.clear(token)
@@ -1009,8 +1003,8 @@ mod tests {
     macro_rules! insert {
         ($map:expr, $key:expr, $value:expr, $token:expr) => {
             match $map.try_insert($key, $value, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_insert() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_insert() returned an allocation error"),
             }
         };
     }
@@ -1019,8 +1013,8 @@ mod tests {
     macro_rules! with_capacity {
         ($capacity:expr, $token:expr) => {
             match HashMap::try_with_capacity_in($capacity, HeapAllocator, $token) {
-                Ok(result) => result,
-                Err(_) => panic!("try_with_capacity_in() returned an allocation error"),
+                TResult::Ok(result) => result,
+                TResult::Err(_) => panic!("try_with_capacity_in() returned an allocation error"),
             }
         };
     }
@@ -1321,8 +1315,8 @@ mod tests {
         // Reserving what is already there changes nothing.
         let capacity = map.capacity();
         let token = match map.try_reserve(1, token) {
-            Ok(token) => token,
-            Err(_) => panic!("try_reserve() returned an allocation error"),
+            TResult::Ok(((), token)) => token,
+            TResult::Err(_) => panic!("try_reserve() returned an allocation error"),
         };
         assert_eq!(map.capacity(), capacity);
 

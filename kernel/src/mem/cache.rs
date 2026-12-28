@@ -71,6 +71,7 @@
 //! so `clear` cannot reach it and dropping does not notice it: it has to be
 //! deallocated before the cache is cleared, or its node is leaked.
 
+use crate::kernel::tresult::TResult;
 use core::alloc::Layout;
 use core::cell::UnsafeCell;
 use core::mem::offset_of;
@@ -84,8 +85,8 @@ use crate::{
     },
     kernel::compiler::likely::{likely, unlikely},
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
+    mem::allocator::{Allocator, Error},
     mem::heap::Heap,
-    utils::allocator::{Allocator, Error},
 };
 
 /// Minimum alignment of a [`Node`]. Has to match its `repr(align)`.
@@ -305,13 +306,13 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Cache<T, A> {
     /// # Token
     ///
     /// The `token` is consumed and returned in both arms.
-    pub fn try_push<Token>(&self, value: T, token: Token) -> Result<Token, (Error, T, Token)>
+    pub fn try_push<Token>(&self, value: T, token: Token) -> TResult<Token, (), (Error, T)>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         let (node, token) = match self.take_node(token) {
-            Ok(taken) => taken,
-            Err((error, token)) => return Err((error, value, token)),
+            TResult::Ok(taken) => taken,
+            TResult::Err((error, token)) => return TResult::Err(((error, value), token)),
         };
 
         // SAFETY: the node was just taken off `free` or allocated, so it is
@@ -320,7 +321,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Cache<T, A> {
         unsafe { *node.as_ref().element.get() = Some(value) };
 
         self.used.push(node);
-        Ok(token)
+        TResult::Ok(((), token))
     }
 
     /// Pops the value pushed last, or `None` if there is none.
@@ -357,7 +358,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Cache<T, A> {
 
     /// Takes an empty node off `free`, or allocates one if there is none. The
     /// node is on no list then and belongs to the caller.
-    fn take_node<Token>(&self, token: Token) -> Result<(NonNull<Node<T>>, Token), (Error, Token)>
+    fn take_node<Token>(&self, token: Token) -> TResult<Token, NonNull<Node<T>>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -371,7 +372,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Cache<T, A> {
         let Some(node) = node else {
             unreachable!("Checked just above");
         };
-        Ok((node, token))
+        TResult::Ok((node, token))
     }
 
     /// Whether a block of `layout` fits the element of a node.
@@ -380,10 +381,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Cache<T, A> {
     }
 
     /// Allocates a node holding no value and on no list.
-    fn allocate_node<Token>(
-        &self,
-        token: Token,
-    ) -> Result<(NonNull<Node<T>>, Token), (Error, Token)>
+    fn allocate_node<Token>(&self, token: Token) -> TResult<Token, NonNull<Node<T>>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -398,7 +396,7 @@ impl<T, A: Allocator<MemoryManagementLevelID>> Cache<T, A> {
             })
         };
 
-        Ok((node, token))
+        TResult::Ok((node, token))
     }
 
     /// Drops every node on `stack` along with its element and returns it to
@@ -435,11 +433,7 @@ unsafe impl<T, A: Allocator<MemoryManagementLevelID>> Allocator<MemoryManagement
     ///
     /// [`Error::OutOfMemory`] if no node was left and none could be allocated,
     /// or if `A` could not serve a layout that does not fit.
-    fn allocate<Token>(
-        &self,
-        layout: Layout,
-        token: Token,
-    ) -> Result<(NonNull<u8>, Token), (Error, Token)>
+    fn allocate<Token>(&self, layout: Layout, token: Token) -> TResult<Token, NonNull<u8>, Error>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
@@ -456,7 +450,7 @@ unsafe impl<T, A: Allocator<MemoryManagementLevelID>> Allocator<MemoryManagement
             NonNull::new_unchecked(UnsafeCell::raw_get(&raw const (*node.as_ptr()).element))
         };
 
-        Ok((element.cast(), token))
+        TResult::Ok((element.cast(), token))
     }
 
     /// Puts the node back onto `free`, or passes the block on to `A` if
@@ -524,8 +518,8 @@ mod tests {
     macro_rules! push {
         ($cache:expr, $value:expr, $token:expr) => {
             match $cache.try_push($value, $token) {
-                Ok(token) => token,
-                Err(_) => panic!("try_push() returned an allocation error"),
+                TResult::Ok(((), token)) => token,
+                TResult::Err(_) => panic!("try_push() returned an allocation error"),
             }
         };
     }
@@ -538,11 +532,11 @@ mod tests {
             &self,
             _layout: Layout,
             token: Token,
-        ) -> Result<(NonNull<u8>, Token), (Error, Token)>
+        ) -> TResult<Token, NonNull<u8>, Error>
         where
             Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
         {
-            Err((Error::OutOfMemory, token))
+            TResult::Err((Error::OutOfMemory, token))
         }
 
         unsafe fn deallocate<Token>(
@@ -562,8 +556,8 @@ mod tests {
     macro_rules! allocate {
         ($cache:expr, $layout:expr, $token:expr) => {
             match $cache.allocate($layout, $token) {
-                Ok(allocated) => allocated,
-                Err(_) => panic!("allocate() returned an allocation error"),
+                TResult::Ok(allocated) => allocated,
+                TResult::Err(_) => panic!("allocate() returned an allocation error"),
             }
         };
     }
@@ -644,8 +638,8 @@ mod tests {
         let mut cache = TestCache::<[u64; 3]>::new_in(HeapAllocator);
 
         let (boxed, token) = match Box::try_new_in([1, 2, 3], &cache, token) {
-            Ok(allocated) => allocated,
-            Err(_) => panic!("Box::try_new_in() returned an allocation error"),
+            TResult::Ok(allocated) => allocated,
+            TResult::Err(_) => panic!("Box::try_new_in() returned an allocation error"),
         };
         assert_eq!(*boxed, [1, 2, 3]);
 
@@ -812,8 +806,8 @@ mod tests {
         let mut cache = Cache::<u32, Exhausted>::new_in(Exhausted);
 
         let token = match cache.try_push(7, token) {
-            Ok(_) => panic!("try_push() succeeded without memory"),
-            Err((Error::OutOfMemory, value, token)) => {
+            TResult::Ok(((), _)) => panic!("try_push() succeeded without memory"),
+            TResult::Err(((Error::OutOfMemory, value), token)) => {
                 assert_eq!(value, 7);
                 token
             }

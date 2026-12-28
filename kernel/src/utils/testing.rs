@@ -1,10 +1,11 @@
 //! Common helpers for testing
 
+use crate::kernel::tresult::TResult;
 use core::{alloc::Layout, ptr::NonNull};
 
 use crate::{
     kernel::locking::{CanAcquire, LockId, MemoryManagementLevelID, PreviousToken},
-    utils::allocator::{Allocator, Error as AllocatorError},
+    mem::allocator::{Allocator, Error as AllocatorError},
 };
 
 /// Heap-backed allocator for testing using the token system.
@@ -22,13 +23,13 @@ unsafe impl Allocator<MemoryManagementLevelID> for HeapAllocator {
         &self,
         layout: Layout,
         token: Token,
-    ) -> Result<(NonNull<u8>, Token), (AllocatorError, Token)>
+    ) -> TResult<Token, NonNull<u8>, AllocatorError>
     where
         Token: CanAcquire<<MemoryManagementLevelID as LockId>::Level> + PreviousToken,
     {
         match unsafe { NonNull::new(std::alloc::alloc(layout)) } {
-            Some(ptr) => Ok((ptr, token)),
-            None => Err((AllocatorError::OutOfMemory, token)),
+            Some(ptr) => TResult::Ok((ptr, token)),
+            None => TResult::Err((AllocatorError::OutOfMemory, token)),
         }
     }
 

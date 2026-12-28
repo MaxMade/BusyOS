@@ -1,3 +1,4 @@
+use crate::kernel::tresult::TResult;
 use core::ffi::c_void;
 use core::fmt::{Debug, Display};
 use core::marker::PhantomData;
@@ -1667,9 +1668,7 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
     ///
     /// The caller must ensure that every allocated page frame using
     /// `PFA::allocate` is currently identify mapped.
-    pub unsafe fn temporary_upper_half<Token>(
-        token: Token,
-    ) -> Result<(Self, Token), (PagingError, Token)>
+    pub unsafe fn temporary_upper_half<Token>(token: Token) -> TResult<Token, Self, PagingError>
     where
         Token: CanAcquire<level::MemoryManagement> + PreviousToken,
     {
@@ -1697,13 +1696,13 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
                     token,
                 )
             } {
-                Ok((previous, token)) => {
+                TResult::Ok((previous, token)) => {
                     assert!(previous.is_none());
                     token
                 }
-                Err((error, mut token)) => {
+                TResult::Err((error, mut token)) => {
                     token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                    return Err((error, token));
+                    return TResult::Err((error, token));
                 }
             };
         }
@@ -1725,18 +1724,18 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
                     token,
                 )
             } {
-                Ok((previous, token)) => {
+                TResult::Ok((previous, token)) => {
                     assert!(previous.is_none());
                     token
                 }
-                Err((error, mut token)) => {
+                TResult::Err((error, mut token)) => {
                     token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                    return Err((error, token));
+                    return TResult::Err((error, token));
                 }
             };
         }
 
-        Ok((page_tables, token))
+        TResult::Ok((page_tables, token))
     }
 
     /// Creates the initial kernel page tables.
@@ -1798,7 +1797,7 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
     pub fn kernel_mapping<Token>(
         bootinfo: &Bootinfo,
         token: Token,
-    ) -> Result<(Self, Token), (PagingError, Token)>
+    ) -> TResult<Token, Self, PagingError>
     where
         Token: CanAcquire<level::MemoryManagement> + PreviousToken,
     {
@@ -1816,7 +1815,7 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
                        len: usize,
                        access_rights: AccessRights,
                        mut token: Token|
-         -> Result<Token, (PagingError, Token)> {
+         -> TResult<Token, (), PagingError> {
             // Sanity check:
             if (virt_addr.addr() % REGULAR_PAGE_SIZE) != 0 {
                 panic!("Input virtual address must be aligned!");
@@ -1869,7 +1868,7 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
                 unreachable!();
             }
 
-            Ok(token)
+            TResult::Ok(((), token))
         };
 
         // Create physical memory map
@@ -1881,11 +1880,11 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
             AccessRights::custom(true, true, false),
             token,
         ) {
-            Ok(token) => token,
-            Err((error, mut token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, mut token)) => {
                 // Free page tables
                 token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                return Err((error, token));
+                return TResult::Err((error, token));
             }
         };
 
@@ -1900,11 +1899,11 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
             AccessRights::custom(true, false, true),
             token,
         ) {
-            Ok(token) => token,
-            Err((error, mut token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, mut token)) => {
                 // Free page tables
                 token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                return Err((error, token));
+                return TResult::Err((error, token));
             }
         };
 
@@ -1919,11 +1918,11 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
             AccessRights::custom(true, false, false),
             token,
         ) {
-            Ok(token) => token,
-            Err((error, mut token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, mut token)) => {
                 // Free page tables
                 token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                return Err((error, token));
+                return TResult::Err((error, token));
             }
         };
 
@@ -1938,11 +1937,11 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
             AccessRights::custom(true, true, false),
             token,
         ) {
-            Ok(token) => token,
-            Err((error, mut token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, mut token)) => {
                 // Free page tables
                 token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                return Err((error, token));
+                return TResult::Err((error, token));
             }
         };
 
@@ -1957,11 +1956,11 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
             AccessRights::custom(true, true, false),
             token,
         ) {
-            Ok(token) => token,
-            Err((error, mut token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, mut token)) => {
                 // Free page tables
                 token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                return Err((error, token));
+                return TResult::Err((error, token));
             }
         };
 
@@ -1986,11 +1985,11 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
             AccessRights::custom(true, true, false),
             token,
         ) {
-            Ok(token) => token,
-            Err((error, mut token)) => {
+            TResult::Ok(((), token)) => token,
+            TResult::Err((error, mut token)) => {
                 // Free page tables
                 token = unsafe { page_tables.destroy(|_, _, token| token, token) };
-                return Err((error, token));
+                return TResult::Err((error, token));
             }
         };
 
@@ -1998,7 +1997,7 @@ impl<PFA: PageFrameAllocator> Paging<PFA> {
         // map just mapped, rather than through the offset the bootloader set
         // up, which goes away with the bootloader's tables.
         page_tables.page_table_shift = PHYSICAL_MEMORY_MAP_START;
-        Ok((page_tables, token))
+        TResult::Ok((page_tables, token))
     }
 
     /// Checkes if a virtual address is canonical.
@@ -2258,7 +2257,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
         caching_mode: CachingMode,
         size: PageSize,
         token: Token,
-    ) -> Result<(Option<(PhysicalAddress<T>, PageSize)>, Token), (PagingError, Token)>
+    ) -> TResult<Token, Option<(PhysicalAddress<T>, PageSize)>, PagingError>
     where
         Token: CanAcquire<level::MemoryManagement> + PreviousToken,
     {
@@ -2266,7 +2265,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
 
         // Check if virtual address is canonical
         if !Self::is_canonical(virtual_address) {
-            return Err((PagingError::InvalidAddress, token));
+            return TResult::Err((PagingError::InvalidAddress, token));
         }
 
         // Frames allocated during this call, tracked for rollback on failure.
@@ -2280,13 +2279,9 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
         let mut pml4_phys = self.cr3.pml4();
         let pml4 = match pml4_phys.is_null() {
             true => {
-                pml4_phys = match PFA::allocate(token) {
-                    Ok((phys, t)) => {
-                        token = t;
-                        phys.cast()
-                    }
-                    Err(result) => return Err(result),
-                };
+                let (phys, t) = PFA::allocate(token)?;
+                token = t;
+                pml4_phys = phys.cast();
                 pml4_phys_allocated = Some(pml4_phys);
 
                 // Safety: a freshly allocated, 4 KiB-aligned frame is always
@@ -2318,11 +2313,11 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
             }
             false => {
                 let pdp_phys: PhysicalAddress<PDP> = match PFA::allocate(token) {
-                    Ok((phys, t)) => {
+                    TResult::Ok((phys, t)) => {
                         token = t;
                         phys.cast()
                     }
-                    Err((error, mut token)) => {
+                    TResult::Err((error, mut token)) => {
                         // Roll back the freshly allocated PML4 (if any).
                         if let Some(p) = pml4_phys_allocated {
                             self.cr3.set_pml4(PhysicalAddress::null());
@@ -2330,7 +2325,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                             // has not yet been exposed to the hardware.
                             token = unsafe { PFA::deallocate(p.cast(), token) };
                         }
-                        return Err((error, token));
+                        return TResult::Err((error, token));
                     }
                 };
                 pdp_phys_allocated = Some(pdp_phys);
@@ -2358,7 +2353,9 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
             let old = match pdp_entry.present() {
                 true => match pdp_entry.target() {
                     // Overwriting a live PD pointer with a leaf is a conflict.
-                    PageTableTarget::PageTable(_) => return Err((PagingError::Conflict, token)),
+                    PageTableTarget::PageTable(_) => {
+                        return TResult::Err((PagingError::Conflict, token));
+                    }
                     PageTableTarget::Page(phys_addr) => {
                         Some((phys_addr.cast(), PageSize::Gigantic))
                     }
@@ -2377,7 +2374,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
             pdp_entry.set_dirty(false);
             pdp_entry.set_present(true);
 
-            return Ok((old, token));
+            return TResult::Ok((old, token));
         }
 
         //
@@ -2390,15 +2387,15 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                     unsafe { self.phys_to_virt(phys_addr.cast()).as_mut() }
                 }
                 // A gigantic leaf blocks finer-grained mapping at this slot.
-                PageTableTarget::Page(_) => return Err((PagingError::Conflict, token)),
+                PageTableTarget::Page(_) => return TResult::Err((PagingError::Conflict, token)),
             },
             false => {
                 let pd_phys: PhysicalAddress<PD> = match PFA::allocate(token) {
-                    Ok((phys, t)) => {
+                    TResult::Ok((phys, t)) => {
                         token = t;
                         phys.cast()
                     }
-                    Err((error, mut token)) => {
+                    TResult::Err((error, mut token)) => {
                         // Roll back PDP and PML4 if freshly allocated.
                         if let Some(p) = pdp_phys_allocated {
                             pml4_entry.set_present(false);
@@ -2413,7 +2410,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                             // Safety: same guarantee as above.
                             token = unsafe { PFA::deallocate(p.cast(), token) };
                         }
-                        return Err((error, token));
+                        return TResult::Err((error, token));
                     }
                 };
                 pd_phys_allocated = Some(pd_phys);
@@ -2440,7 +2437,9 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
             let old = match pd_entry.present() {
                 true => match pd_entry.target() {
                     // Overwriting a live PT pointer with a leaf is a conflict.
-                    PageTableTarget::PageTable(_) => return Err((PagingError::Conflict, token)),
+                    PageTableTarget::PageTable(_) => {
+                        return TResult::Err((PagingError::Conflict, token));
+                    }
                     PageTableTarget::Page(phys_addr) => Some((phys_addr.cast(), PageSize::Huge)),
                 },
                 false => None,
@@ -2456,7 +2455,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
             pd_entry.set_dirty(false);
             pd_entry.set_present(true);
 
-            return Ok((old, token));
+            return TResult::Ok((old, token));
         }
 
         //
@@ -2469,15 +2468,15 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                     unsafe { self.phys_to_virt(phys_addr.cast()).as_mut() }
                 }
                 // A huge leaf blocks finer-grained mapping at this slot.
-                PageTableTarget::Page(_) => return Err((PagingError::Conflict, token)),
+                PageTableTarget::Page(_) => return TResult::Err((PagingError::Conflict, token)),
             },
             false => {
                 let pt_phys: PhysicalAddress<PT> = match PFA::allocate(token) {
-                    Ok((phys, t)) => {
+                    TResult::Ok((phys, t)) => {
                         token = t;
                         phys.cast()
                     }
-                    Err((error, mut token)) => {
+                    TResult::Err((error, mut token)) => {
                         // PT is the last fallible step; roll back PD, PDP, and
                         // PML4 in reverse order of allocation.
                         if let Some(p) = pd_phys_allocated {
@@ -2501,7 +2500,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                             // Safety: same guarantee as above.
                             token = unsafe { PFA::deallocate(p.cast(), token) };
                         }
-                        return Err((error, token));
+                        return TResult::Err((error, token));
                     }
                 };
 
@@ -2536,7 +2535,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
         pt_entry.set_dirty(false);
         pt_entry.set_present(true);
 
-        Ok((old, token))
+        TResult::Ok((old, token))
     }
 
     /// Removes the mapping for `virtual_address`, freeing any intermediate
@@ -2562,7 +2561,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
         &mut self,
         virtual_address: VirtualAddress<T>,
         token: Token,
-    ) -> Result<(PhysicalAddress<T>, PageSize, Token), (PagingError, Token)>
+    ) -> TResult<Token, (PhysicalAddress<T>, PageSize), PagingError>
     where
         Token: CanAcquire<level::MemoryManagement> + PreviousToken,
     {
@@ -2570,7 +2569,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
 
         // Check if virtual address is canonical
         if !Self::is_canonical(virtual_address) {
-            return Err((PagingError::InvalidAddress, token));
+            return TResult::Err((PagingError::InvalidAddress, token));
         }
 
         //
@@ -2578,7 +2577,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
         //
         let pml4_phys = self.cr3.pml4();
         let pml4 = match pml4_phys.is_null() {
-            true => return Err((PagingError::NotMapped, token)),
+            true => return TResult::Err((PagingError::NotMapped, token)),
             false => {
                 // Safety: the frame was placed in cr3 by a prior map call and
                 // must still be valid.
@@ -2592,7 +2591,7 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
         //
         let pdp_phys = match pml4_entry.present() {
             true => pml4_entry.target(),
-            false => return Err((PagingError::NotMapped, token)),
+            false => return TResult::Err((PagingError::NotMapped, token)),
         };
         // Safety: address written by a prior map call; refers to a valid frame.
         let pdp = unsafe { self.phys_to_virt(pdp_phys).as_mut() };
@@ -2619,10 +2618,10 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                         token = unsafe { PFA::deallocate(pdp_phys.cast(), token) };
                     }
 
-                    return Ok((phys_addr.cast(), PageSize::Gigantic, token));
+                    return TResult::Ok(((phys_addr.cast(), PageSize::Gigantic), token));
                 }
             },
-            false => return Err((PagingError::NotMapped, token)),
+            false => return TResult::Err((PagingError::NotMapped, token)),
         };
         // Safety: address written by a prior map call; refers to a valid frame.
         let pd = unsafe { self.phys_to_virt(pd_phys).as_mut() };
@@ -2659,10 +2658,10 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                         token = unsafe { PFA::deallocate(pdp_phys.cast(), token) };
                     }
 
-                    return Ok((phys_addr.cast(), PageSize::Huge, token));
+                    return TResult::Ok(((phys_addr.cast(), PageSize::Huge), token));
                 }
             },
-            false => return Err((PagingError::NotMapped, token)),
+            false => return TResult::Err((PagingError::NotMapped, token)),
         };
         // Safety: address written by a prior map call; refers to a valid frame.
         let pt = unsafe { self.phys_to_virt(pt_phys).as_mut() };
@@ -2709,9 +2708,9 @@ impl<PFA: PageFrameAllocator> crate::arch::generic::paging::Paging<PFA> for Pagi
                     token = unsafe { PFA::deallocate(pdp_phys.cast(), token) };
                 }
 
-                Ok((phys_addr.cast(), PageSize::Regular, token))
+                TResult::Ok(((phys_addr.cast(), PageSize::Regular), token))
             }
-            false => Err((PagingError::NotMapped, token)),
+            false => TResult::Err((PagingError::NotMapped, token)),
         }
     }
 
@@ -3009,9 +3008,7 @@ mod test {
     }
 
     impl PageFrameAllocator for TestPageFrameAllocator {
-        fn allocate<Token>(
-            token: Token,
-        ) -> Result<(PhysicalAddress<c_void>, Token), (PagingError, Token)>
+        fn allocate<Token>(token: Token) -> TResult<Token, PhysicalAddress<c_void>, PagingError>
         where
             Token: CanAcquire<level::Memory> + PreviousToken,
         {
@@ -3041,7 +3038,7 @@ mod test {
                 panic!("Found duplicate page frame {:p}", phys_addr);
             }
 
-            Ok((phys_addr, token))
+            TResult::Ok((phys_addr, token))
         }
 
         unsafe fn deallocate<Token>(phys_addr: PhysicalAddress<c_void>, token: Token) -> Token
@@ -3086,11 +3083,11 @@ mod test {
                 token,
             )
         } {
-            Ok((prev, token)) => {
+            TResult::Ok((prev, token)) => {
                 assert!(prev.is_none());
                 token
             }
-            Err((error, _token)) => panic!("Unexpected error during mapping: {}", error),
+            TResult::Err((error, _token)) => panic!("Unexpected error during mapping: {}", error),
         };
         page_frames.insert(dst_phys_addr, PageSize::Regular);
 
@@ -3165,11 +3162,11 @@ mod test {
                 token,
             )
         } {
-            Ok((prev, token)) => {
+            TResult::Ok((prev, token)) => {
                 assert!(prev.is_none());
                 token
             }
-            Err((error, _token)) => panic!("Unexpected error during mapping: {}", error),
+            TResult::Err((error, _token)) => panic!("Unexpected error during mapping: {}", error),
         };
         page_frames.insert(dst_phys_addr, PageSize::Huge);
 
@@ -3246,11 +3243,11 @@ mod test {
                 token,
             )
         } {
-            Ok((prev, token)) => {
+            TResult::Ok((prev, token)) => {
                 assert!(prev.is_none());
                 token
             }
-            Err((error, _token)) => panic!("Unexpected error during mapping: {}", error),
+            TResult::Err((error, _token)) => panic!("Unexpected error during mapping: {}", error),
         };
         page_frames.insert(dst_phys_addr, PageSize::Gigantic);
 
@@ -3314,8 +3311,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // A completely different, never-mapped virtual address.
@@ -3355,18 +3352,18 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // unmap
         let token = match unsafe { paging.unmap(virt, token) } {
-            Ok((returned_phys, page_size, t)) => {
+            TResult::Ok(((returned_phys, page_size), t)) => {
                 assert_eq!(returned_phys, phys);
                 assert_eq!(page_size, PageSize::Regular);
                 t
             }
-            Err((e, _)) => panic!("Unexpected error during unmap: {}", e),
+            TResult::Err((e, _)) => panic!("Unexpected error during unmap: {}", e),
         };
 
         // should no longer resolve
@@ -3400,17 +3397,17 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         let token = match unsafe { paging.unmap(virt, token) } {
-            Ok((returned_phys, page_size, t)) => {
+            TResult::Ok(((returned_phys, page_size), t)) => {
                 assert_eq!(returned_phys, phys);
                 assert_eq!(page_size, PageSize::Huge);
                 t
             }
-            Err((e, _)) => panic!("Unexpected error during unmap: {}", e),
+            TResult::Err((e, _)) => panic!("Unexpected error during unmap: {}", e),
         };
 
         match paging.resolve(virt) {
@@ -3443,17 +3440,17 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         let token = match unsafe { paging.unmap(virt, token) } {
-            Ok((returned_phys, page_size, t)) => {
+            TResult::Ok(((returned_phys, page_size), t)) => {
                 assert_eq!(returned_phys, phys);
                 assert_eq!(page_size, PageSize::Gigantic);
                 t
             }
-            Err((e, _)) => panic!("Unexpected error during unmap: {}", e),
+            TResult::Err((e, _)) => panic!("Unexpected error during unmap: {}", e),
         };
 
         match paging.resolve(virt) {
@@ -3487,18 +3484,18 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         let virt_b = TestPageFrameAllocator::next_virtual_addr(PageSize::Regular);
         match unsafe { paging.unmap(virt_b, token) } {
-            Err((PagingError::NotMapped, t)) => {
+            TResult::Err((PagingError::NotMapped, t)) => {
                 let token = unsafe { paging.destroy(|_, _, t| t, t) };
                 epilogue_level.leave(token);
             }
-            Ok(_) => panic!("Expected NotMapped, got Ok"),
-            Err((e, _)) => panic!("Expected NotMapped, got {}", e),
+            TResult::Ok(_) => panic!("Expected NotMapped, got Ok"),
+            TResult::Err((e, _)) => panic!("Expected NotMapped, got {}", e),
         }
 
         assert!(!TestPageFrameAllocator::leaked());
@@ -3525,8 +3522,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // Now request a gigantic page that aliases the same PDP entry.
@@ -3543,12 +3540,12 @@ mod test {
                 token,
             )
         } {
-            Err((PagingError::Conflict, t)) => {
+            TResult::Err((PagingError::Conflict, t)) => {
                 let token = unsafe { paging.destroy(|_, _, t| t, t) };
                 epilogue_level.leave(token);
             }
-            Ok(_) => panic!("Expected Conflict, got Ok"),
-            Err((e, _)) => panic!("Expected Conflict, got {}", e),
+            TResult::Ok(_) => panic!("Expected Conflict, got Ok"),
+            TResult::Err((e, _)) => panic!("Expected Conflict, got {}", e),
         }
 
         assert!(!TestPageFrameAllocator::leaked());
@@ -3574,8 +3571,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // Try to place a 4 KiB page inside the same 2 MiB slot.
@@ -3591,12 +3588,12 @@ mod test {
                 token,
             )
         } {
-            Err((PagingError::Conflict, t)) => {
+            TResult::Err((PagingError::Conflict, t)) => {
                 let token = unsafe { paging.destroy(|_, _, t| t, t) };
                 epilogue_level.leave(token);
             }
-            Ok(_) => panic!("Expected Conflict, got Ok"),
-            Err((e, _)) => panic!("Expected Conflict, got {}", e),
+            TResult::Ok(_) => panic!("Expected Conflict, got Ok"),
+            TResult::Err((e, _)) => panic!("Expected Conflict, got {}", e),
         }
 
         assert!(!TestPageFrameAllocator::leaked());
@@ -3627,11 +3624,11 @@ mod test {
                 token,
             )
         } {
-            Ok((prev, t)) => {
+            TResult::Ok((prev, t)) => {
                 assert!(prev.is_none(), "Expected no previous mapping");
                 t
             }
-            Err((e, _)) => panic!("{}", e),
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // Second mapping at the same virtual address.
@@ -3646,13 +3643,13 @@ mod test {
                 token,
             )
         } {
-            Ok((prev, t)) => {
+            TResult::Ok((prev, t)) => {
                 let (old_phys, old_size) = prev.expect("Expected previous mapping to be returned");
                 assert_eq!(old_phys, phys_a);
                 assert_eq!(old_size, PageSize::Regular);
                 t
             }
-            Err((e, _)) => panic!("{}", e),
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // The new mapping resolves to phys_b with Kernel privilege.
@@ -3694,8 +3691,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         let token = match unsafe {
@@ -3709,13 +3706,13 @@ mod test {
                 token,
             )
         } {
-            Ok((prev, t)) => {
+            TResult::Ok((prev, t)) => {
                 let (old_phys, old_size) = prev.expect("Expected previous mapping");
                 assert_eq!(old_phys, phys_a);
                 assert_eq!(old_size, PageSize::Huge);
                 t
             }
-            Err((e, _)) => panic!("{}", e),
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         let token = unsafe { paging.destroy(|_, _, t| t, token) };
@@ -3744,8 +3741,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         match paging.resolve(virt) {
@@ -3784,8 +3781,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         match paging.resolve(virt) {
@@ -3830,8 +3827,8 @@ mod test {
                     token,
                 )
             } {
-                Ok((_, t)) => t,
-                Err((e, _)) => panic!("{}", e),
+                TResult::Ok((_, t)) => t,
+                TResult::Err((e, _)) => panic!("{}", e),
             };
             virts.push(virt);
             physs.push(phys);
@@ -3851,12 +3848,12 @@ mod test {
         // Unmap each and verify the others are still present.
         for i in 0..N {
             token = match unsafe { paging.unmap(virts[i], token) } {
-                Ok((phys, size, t)) => {
+                TResult::Ok(((phys, size), t)) => {
                     assert_eq!(phys, physs[i]);
                     assert_eq!(size, PageSize::Regular);
                     t
                 }
-                Err((e, _)) => panic!("unmap failed for mapping {}: {}", i, e),
+                TResult::Err((e, _)) => panic!("unmap failed for mapping {}: {}", i, e),
             };
 
             // The unmapped address must no longer resolve.
@@ -3917,8 +3914,8 @@ mod test {
                     token,
                 )
             } {
-                Ok((_, t)) => t,
-                Err((e, _)) => panic!("map failed ({:?}): {}", size, e),
+                TResult::Ok((_, t)) => t,
+                TResult::Err((e, _)) => panic!("map failed ({:?}): {}", size, e),
             };
             page_frames.insert(p, size);
         }
@@ -3962,24 +3959,24 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // First unmap succeeds.
         let token = match unsafe { paging.unmap(virt, token) } {
-            Ok((_, _, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok(((_, _), t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         // Second unmap must return NotMapped.
         match unsafe { paging.unmap(virt, token) } {
-            Err((PagingError::NotMapped, t)) => {
+            TResult::Err((PagingError::NotMapped, t)) => {
                 let token = unsafe { paging.destroy(|_, _, t| t, t) };
                 epilogue_level.leave(token);
             }
-            Ok(_) => panic!("Expected NotMapped on second unmap, got Ok"),
-            Err((e, _)) => panic!("Expected NotMapped, got {}", e),
+            TResult::Ok(_) => panic!("Expected NotMapped on second unmap, got Ok"),
+            TResult::Err((e, _)) => panic!("Expected NotMapped, got {}", e),
         }
 
         assert!(!TestPageFrameAllocator::leaked());
@@ -4010,8 +4007,8 @@ mod test {
                     token,
                 )
             } {
-                Ok((_, t)) => t,
-                Err((e, _)) => panic!("{}", e),
+                TResult::Ok((_, t)) => t,
+                TResult::Err((e, _)) => panic!("{}", e),
             };
             expected.insert(phys, PageSize::Regular);
         }
@@ -4058,8 +4055,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, t)) => t,
-            Err((e, _)) => panic!("{}", e),
+            TResult::Ok((_, t)) => t,
+            TResult::Err((e, _)) => panic!("{}", e),
         };
 
         match paging.resolve(virt) {
@@ -4090,12 +4087,12 @@ mod test {
                 token,
             )
         } {
-            Err((PagingError::InvalidAddress, token)) => {
+            TResult::Err((PagingError::InvalidAddress, token)) => {
                 /* Expected behaviour */
                 token
             }
-            Ok((_, _)) => panic!("A non-canonical address must never be mapped!"),
-            Err((error, _)) => panic!(
+            TResult::Ok((_, _)) => panic!("A non-canonical address must never be mapped!"),
+            TResult::Err((error, _)) => panic!(
                 "Unexpected error while mapping non-canonical address: {}",
                 error
             ),
@@ -4119,12 +4116,12 @@ mod test {
                 token,
             )
         } {
-            Err((PagingError::InvalidAddress, token)) => {
+            TResult::Err((PagingError::InvalidAddress, token)) => {
                 /* Expected behaviour */
                 token
             }
-            Ok(_) => panic!("A non-canonical address must never be mapped!"),
-            Err((error, _)) => panic!(
+            TResult::Ok(_) => panic!("A non-canonical address must never be mapped!"),
+            TResult::Err((error, _)) => panic!(
                 "Unexpected error while un-mapping non-canonical address: {}",
                 error
             ),
@@ -4360,11 +4357,11 @@ mod test {
                         token,
                     )
                 } {
-                    Ok((prev, token)) => {
+                    TResult::Ok((prev, token)) => {
                         assert!(prev.is_none());
                         token
                     }
-                    Err((error, _token)) => {
+                    TResult::Err((error, _token)) => {
                         panic!("Unexpected error mapping a {page_size} page: {error}")
                     }
                 };
@@ -4435,8 +4432,8 @@ mod test {
                 token,
             )
         } {
-            Ok((_, token)) => token,
-            Err((error, _token)) => panic!("Unexpected error during mapping: {error}"),
+            TResult::Ok((_, token)) => token,
+            TResult::Err((error, _token)) => panic!("Unexpected error during mapping: {error}"),
         };
         page_frames.insert(phys_addr, PageSize::Regular);
 
