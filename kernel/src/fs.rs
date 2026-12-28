@@ -141,6 +141,10 @@ use crate::{
     user::errno::Errno,
 };
 
+#[cfg(not(test))]
+use crate::driver::wallclock::{WallClock as _, WallClocks};
+#[cfg(test)]
+use crate::kernel::time::NanoSeconds;
 #[cfg(test)]
 use crate::{
     arch::generic::paging::PageSize, mem::allocator::Allocator as _, utils::testing::HeapAllocator,
@@ -231,6 +235,29 @@ impl<T> MappingToken for T where T: CanAcquire<level::PageCache> + PreviousToken
 pub trait FolioToken: CanAcquire<level::InodeAttr> + PreviousToken {}
 
 impl<T> FolioToken for T where T: CanAcquire<level::InodeAttr> + PreviousToken {}
+
+/// The current time, for the times of an inode, or `None` if there is no wall
+/// clock. Then, times that are already set are better left as they are.
+///
+/// Takes the lock of a driver, so it may sleep.
+#[cfg(not(test))]
+pub fn current_time<T: FolioToken>(token: T) -> (Option<Time>, T) {
+    let (clock, token) = WallClocks::get(token);
+    let Some(clock) = clock else {
+        return (None, token);
+    };
+
+    let (now, token) = clock.current(token).into_parts();
+    (now.ok().map(Time::from), token)
+}
+/// The current time of the host, as unit tests have no wall clock.
+#[cfg(test)]
+pub fn current_time<T: FolioToken>(token: T) -> (Option<Time>, T) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let nanos = now.expect("The clock is before 1970").as_nanos() as usize;
+
+    (Some(Time::from(NanoSeconds::from(nanos))), token)
+}
 
 /// Size of a page of the page cache, which a [`Folio`] has one or more of.
 pub const PAGE_SIZE: usize = REGULAR_PAGE_SIZE;

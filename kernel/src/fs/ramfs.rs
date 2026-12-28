@@ -16,7 +16,7 @@ use crate::{
     fs::{
         AddressSpaceOps, DirLocked, FileSystem, FileSystemType, Folio, FolioToken, FsArc, FsKind,
         FsResult, FsToken, Inode, InodeKind, InodeOps, MountFlags, MountSource, RenameFlags,
-        SuperBlock, check_name,
+        SuperBlock, check_name, current_time,
         inode::{
             Device, FileType, Filesize, GID, InodeAttr, InodeNumber, LinkCount, Mode, Time, UID,
         },
@@ -56,6 +56,9 @@ impl FileSystemType for RamfsType {
         };
         let (sb, token) = SuperBlock::try_new(FsKind::Ramfs(ramfs), flags, token)?;
 
+        let (now, token) = current_time(token);
+        let now = now.unwrap_or(Time::seconds(0));
+
         // Try to create root directory: rwxr-xr-x, and two links, as both its
         // `.` and its `..` are the root itself.
         let attr = InodeAttr {
@@ -63,8 +66,8 @@ impl FileSystemType for RamfsType {
             uid: UID::new(0),
             gid: GID::new(0),
             links: LinkCount::new(2),
-            mtime: Time::seconds(0),
-            ctime: Time::seconds(0),
+            mtime: now,
+            ctime: now,
             size: Filesize::new(0),
             rdev: Device::new(),
         };
@@ -317,8 +320,8 @@ fn new_inode<T: FsToken>(
     // A number is only lost if there is no memory for the inode.
     let ino = ramfs.next_ino.fetch_add(1, Ordering::Relaxed);
 
-    // TODO: the current time, once there is a clock.
-    let now = Time::seconds(0);
+    let (now, token) = current_time(token);
+    let created = now.unwrap_or(Time::seconds(0));
 
     // The VFS sets the owner
     let attr = InodeAttr {
@@ -326,8 +329,8 @@ fn new_inode<T: FsToken>(
         uid: UID::new(0),
         gid: GID::new(0),
         links,
-        mtime: now,
-        ctime: now,
+        mtime: created,
+        ctime: created,
         size: Filesize::new(0),
         rdev: Device::new(),
     };
@@ -341,8 +344,10 @@ fn new_inode<T: FsToken>(
 
     // The directory has changed with its new entry
     let (mut attr, token) = dir.attr(token);
-    attr.mtime = now;
-    attr.ctime = now;
+    if let Some(now) = now {
+        attr.mtime = now;
+        attr.ctime = now;
+    }
     let token = attr.release(token);
 
     FsResult::Ok((inode, token))
