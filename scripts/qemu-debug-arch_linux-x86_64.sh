@@ -39,9 +39,14 @@ if [ -n "$INITRD" ]; then
   cp -- "$INITRD" "$BOOT_DIR/initrd.img"
 fi
 
+# CPU to emulate. The bootloader requires an invariant TSC (invtsc). Without KVM,
+# QEMU drops that bit unless it is forced, although its TSC counts at the rate of
+# the host's.
+CPU="max,+pdpe1gb,+invtsc,x-force-features=on"
+
 # Start tmux with QEMU and GDB, each in a window of its own
 tmux new-session -d -s busyos -n qemu
-tmux send-keys -t busyos:qemu "qemu-system-x86_64 -cpu max,+pdpe1gb -smp $CPU_NUM -m 2G \
+tmux send-keys -t busyos:qemu "qemu-system-x86_64 -cpu $CPU -smp $CPU_NUM -m 2G \
     -drive if=pflash,format=raw,readonly=on,file=\"$ESP_DIR/OVMF_CODE.fd\" \
     -drive if=pflash,format=raw,readonly=on,file=\"$ESP_DIR/OVMF_VARS.fd\" \
     -drive format=raw,file=fat:rw:\"$ESP_DIR\" \

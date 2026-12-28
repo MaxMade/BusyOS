@@ -8,5 +8,7 @@
 //!
 //! - [`x2apic`] implements the *Local Advanced Programmable Interrupt
 //!   Controller* in x2APIC mode.
+//! - [`tsc`] implements a wall clock on top of the *Time Stamp Counter*.
 
+pub mod tsc;
 pub mod x2apic;
