@@ -47,15 +47,17 @@ where
     unsafe fn read() -> Self {
         let (eax, ebx, ecx, edx): (u32, u32, u32, u32);
         unsafe {
+            // LLVM reserves `rbx`, so it cannot be named as an output. It is kept
+            // in another register meanwhile, and the exchange restores it and
+            // fetches the result in one step.
             core::arch::asm!(
-                "push rbx",
+                "mov {rbx_tmp:r}, rbx",
                 "cpuid",
-                "mov {ebx_out:e}, ebx",
-                "pop rbx",
+                "xchg {rbx_tmp:r}, rbx",
                 inout("eax") EAX     => eax,
                 inout("ecx") ECX     => ecx,
                 out("edx")   edx,
-                ebx_out = out(reg)   ebx,
+                rbx_tmp = out(reg)   ebx,
                 options(nostack, nomem, preserves_flags),
             );
         }
@@ -341,6 +343,165 @@ impl CPUID<0x00000007, 0x0> for StructuredExtendedFeature {
             ebx: StructuredExtendedFeatureEBX::from_bits(ebx),
             ecx,
             edx,
+        }
+    }
+}
+
+/// Typed result of CPUID leaf `0x80000000`.
+///
+/// Tells which extended leaves exist, which has to be checked before reading
+/// any other of them. This one can be read on every CPU with long mode.
+///
+/// Note: EBX, ECX and EDX (vendor string on AMD, reserved on Intel) are exposed
+/// as raw `u32` values since they are not required for feature detection.
+pub struct ExtendedFunctionLimit {
+    /// The highest extended leaf the CPU supports.
+    pub eax: u32,
+    ebx: u32,
+    ecx: u32,
+    edx: u32,
+}
+
+impl CPUID<0x80000000, 0x0> for ExtendedFunctionLimit {
+    fn eax(&self) -> u32 {
+        self.eax
+    }
+
+    fn ebx(&self) -> u32 {
+        self.ebx
+    }
+
+    fn ecx(&self) -> u32 {
+        self.ecx
+    }
+
+    fn edx(&self) -> u32 {
+        self.edx
+    }
+
+    unsafe fn from_raw(eax: u32, ebx: u32, ecx: u32, edx: u32) -> Self {
+        Self { eax, ebx, ecx, edx }
+    }
+}
+
+/// CPUID leaf `0x80000007` EDX — advanced power management.
+///
+/// Only the bits the kernel acts on are named; the rest are left unnamed
+/// rather than described, since nothing reads them.
+#[bitfield(u32)]
+pub struct AdvancedPowerManagementEDX {
+    /// Reserved/Unused (bits [7:0]).
+    #[bits(8)]
+    __: u8,
+
+    /// Invariant TSC (bit 8, `TscInvariant` on AMD).
+    ///
+    /// When set, the time stamp counter runs at a constant rate in all P-, C-
+    /// and T-states, so it can serve as a clock. Says neither what that rate
+    /// is, nor that the counters of all cores agree.
+    ///
+    /// A hypervisor may hide the bit although the TSC is invariant, as a guest
+    /// that relies on it cannot be moved to another host.
+    #[bits(1, access = RO)]
+    pub invariant_tsc: bool,
+
+    /// Reserved/Unused (bits [31:9]).
+    #[bits(23)]
+    __: u32,
+}
+
+/// Typed result of CPUID leaf `0x80000007`.
+///
+/// Provides advanced power management information. Only exists if
+/// [`ExtendedFunctionLimit::eax`] is at least `0x80000007`. Without it, the TSC
+/// is not known to be invariant.
+///
+/// Note: EAX, EBX and ECX (reserved on Intel, processor feedback and RAS
+/// capabilities on AMD) are exposed as raw `u32` values since their sub-fields
+/// are not required for feature detection.
+pub struct AdvancedPowerManagement {
+    eax: u32,
+    ebx: u32,
+    ecx: u32,
+    /// Advanced Power Management `edx` register.
+    pub edx: AdvancedPowerManagementEDX,
+}
+
+impl CPUID<0x80000007, 0x0> for AdvancedPowerManagement {
+    fn eax(&self) -> u32 {
+        self.eax
+    }
+
+    fn ebx(&self) -> u32 {
+        self.ebx
+    }
+
+    fn ecx(&self) -> u32 {
+        self.ecx
+    }
+
+    fn edx(&self) -> u32 {
+        self.edx.into_bits()
+    }
+
+    unsafe fn from_raw(eax: u32, ebx: u32, ecx: u32, edx: u32) -> Self {
+        Self {
+            eax,
+            ebx,
+            ecx,
+            edx: AdvancedPowerManagementEDX::from_bits(edx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invariant_tsc_is_bit_eight() {
+        assert!(AdvancedPowerManagementEDX::from_bits(1 << 8).invariant_tsc());
+        assert!(!AdvancedPowerManagementEDX::from_bits(!(1 << 8)).invariant_tsc());
+    }
+
+    /// The bootloader relies on this bit for the kernel's clock.
+    #[test]
+    fn rdtscp_is_bit_27() {
+        let leaf = unsafe { ExtendedFunction::read() };
+        let expected = core::arch::x86_64::__cpuid(0x8000_0001);
+        assert_eq!(leaf.edx.rdtscp(), expected.edx & (1 << 27) != 0);
+
+        let with = |edx| unsafe { ExtendedFunction::from_raw(0, 0, 0, edx) };
+        assert!(with(1 << 27).edx.rdtscp());
+        assert!(!with(!(1 << 27)).edx.rdtscp());
+    }
+
+    /// The leaf is read from the CPU the test runs on, as `core` does.
+    #[test]
+    fn advanced_power_management_matches_core() {
+        let limit = unsafe { ExtendedFunctionLimit::read() };
+        assert_eq!(limit.eax, core::arch::x86_64::__cpuid(0x8000_0000).eax);
+        if limit.eax < 0x8000_0007 {
+            return;
+        }
+
+        let leaf = unsafe { AdvancedPowerManagement::read() };
+        let expected = core::arch::x86_64::__cpuid(0x8000_0007);
+        assert_eq!(leaf.edx(), expected.edx);
+        assert_eq!(leaf.edx.invariant_tsc(), expected.edx & (1 << 8) != 0);
+    }
+
+    /// `ebx` takes a detour, as LLVM reserves `rbx`. The vendor string in leaf
+    /// `0x80000000` or the features in leaf `0x7` show whether it arrives.
+    #[test]
+    fn ebx_matches_core() {
+        let limit = unsafe { ExtendedFunctionLimit::read() };
+        assert_eq!(limit.ebx(), core::arch::x86_64::__cpuid(0x8000_0000).ebx);
+
+        if core::arch::x86_64::__cpuid(0).eax >= 7 {
+            let features = unsafe { StructuredExtendedFeature::read() };
+            let expected = core::arch::x86_64::__cpuid_count(7, 0);
+            assert_eq!(features.ebx(), expected.ebx);
         }
     }
 }

@@ -10,7 +10,7 @@ use crate::{
 };
 
 #[cfg(target_arch = "x86_64")]
-use crate::driver::x86_64::x2apic::X2Apic;
+use crate::driver::x86_64::{tsc::TSC, x2apic::X2Apic};
 
 /// Every driver that has registered itself, in the order they did.
 ///
@@ -158,6 +158,10 @@ pub enum ModuleDriver {
     #[cfg(target_arch = "x86_64")]
     /// The x2APIC driver, see [`X2Apic`].
     X2Apic(Arc<X2Apic>),
+
+    #[cfg(target_arch = "x86_64")]
+    /// The time stamp counter, see [`TSC`].
+    TSC(Arc<TSC>),
 
     /// Kernel symbols, see [`KSymbols`].
     KSymbols(Arc<KSymbols>),

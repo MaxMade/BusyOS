@@ -727,7 +727,8 @@ impl Gdt {
                 code_sel = in(reg) KERNEL_CODE as u64,
                 data_sel = in(reg) KERNEL_DATA,
                 tmp      = lateout(reg) _,
-                options(nostack, preserves_flags),
+                // Not `nostack`: the far return takes its target from there.
+                options(preserves_flags),
             );
         }
 

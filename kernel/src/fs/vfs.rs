@@ -29,7 +29,7 @@ use crate::{
     fs::{
         AttrChange, Credentials, Dentry, DentryToken, DirLocked, FS_ALLOC, FileSystemType, FsArc,
         FsResult, Inode, InodeOps, MappingToken, MountFlags, MountSource, SuperBlock, VfsToken,
-        check_name,
+        check_name, current_time,
         inode::{Device, FileType, InodeAttr, Mode, Perm},
         page_cache,
     },
@@ -799,9 +799,9 @@ fn change_locked<T: MappingToken>(
     // Without the lock of the attributes, as this may wait for a device
     let ((), token) = inode.kind().setattr(inode, &change, token)?;
 
+    let (now, token) = current_time(token);
     let (mut guard, token) = inode.attr(token);
-    // TODO: the current time, once there is a clock
-    let now = guard.ctime;
+    let now = now.unwrap_or(guard.ctime);
     change.apply(&mut guard, now);
     let token = guard.release(token);
 
@@ -1233,6 +1233,129 @@ mod tests {
             MountFlags::NONE,
             token,
         ))
+    }
+
+    /// `mtime` and `ctime` of `file`.
+    fn times(file: &Path, token: RootToken) -> ((Time, Time), RootToken) {
+        let (inode, token) = file.inode(token);
+        let (attr, token) = inode.attr(token);
+        let times = (attr.mtime, attr.ctime);
+        let token = attr.release(token);
+        (times, Inode::put(inode, token))
+    }
+
+    /// Sets both times of `file` to [`OLD`], past the VFS.
+    fn make_old(file: &Path, token: RootToken) -> RootToken {
+        let (inode, token) = file.inode(token);
+        let (mut attr, token) = inode.attr(token);
+        (attr.mtime, attr.ctime) = (OLD, OLD);
+        let token = attr.release(token);
+        Inode::put(inode, token)
+    }
+
+    const OLD: Time = Time::seconds(7);
+
+    #[test]
+    fn create_sets_the_times() {
+        let cred = &Credentials::ROOT;
+        let mode = Mode::from_bits(0o755);
+        let (start, _) = current_time(unsafe { RootToken::forge() });
+        let start = start.unwrap();
+
+        let (root, token) = mount();
+        let ((mtime, ctime), token) = times(&root, token);
+        assert!(mtime >= start && ctime >= start);
+
+        // The new entry and its directory get the same time
+        let token = make_old(&root, token);
+        let (file, token) = unwrap(create(&root, b"file", mode, cred, token));
+        let (new, token) = times(&file, token);
+        assert!(new.0 >= start && new.0 == new.1);
+        let (parent, token) = times(&root, token);
+        assert_eq!(parent, new);
+
+        let token = make_old(&root, token);
+        let (dir, token) = unwrap(mkdir(&root, b"dir", mode, cred, token));
+        let (new, token) = times(&dir, token);
+        assert!(new.0 >= start && new.0 == new.1);
+        let (parent, token) = times(&root, token);
+        assert_eq!(parent, new);
+
+        // The name is taken, so the directory does not change
+        let token = make_old(&root, token);
+        let (result, token) = mkdir(&root, b"dir", mode, cred, token).into_parts();
+        assert!(matches!(result, Err(Errno::EEXISTS)));
+        let (parent, token) = times(&root, token);
+        assert_eq!(parent, (OLD, OLD));
+
+        let token = dir.release(token);
+        let token = file.release(token);
+        let _token = root.release(token);
+    }
+
+    #[test]
+    fn write_sets_the_times() {
+        let mode = Mode::from_bits(0o644);
+        let (root, token) = mount();
+        let (file, token) = unwrap(create(&root, b"file", mode, &Credentials::ROOT, token));
+        let token = make_old(&root, token);
+        let token = make_old(&file, token);
+
+        // Nothing written
+        let (_, token) = unwrap(write(&file, 0, b"", token));
+        let (result, token) = write(&file, u64::MAX, b"x", token).into_parts();
+        assert_eq!(result, Err(Errno::EFBIG));
+        let (found, token) = times(&file, token);
+        assert_eq!(found, (OLD, OLD));
+
+        let (start, token) = current_time(token);
+        let (_, token) = unwrap(write(&file, 0, b"data", token));
+        let ((mtime, ctime), token) = times(&file, token);
+        assert!(mtime >= start.unwrap() && mtime == ctime);
+
+        // Without a change of size, too
+        let token = make_old(&file, token);
+        let (_, token) = unwrap(write(&file, 0, b"over", token));
+        let ((mtime, ctime), token) = times(&file, token);
+        assert!(mtime >= start.unwrap() && mtime == ctime);
+
+        // The directory only holds the name
+        let (found, token) = times(&root, token);
+        assert_eq!(found, (OLD, OLD));
+
+        let token = file.release(token);
+        let _token = root.release(token);
+    }
+
+    #[test]
+    fn setattr_sets_the_status_time_only() {
+        let (root, file, token) = files(unsafe { RootToken::forge() });
+        let (start, token) = current_time(token);
+        let token = make_old(&file, token);
+
+        // Refused, and nothing to change
+        let (result, attr, token) = change(&file, mode(0o777), &OTHER, token);
+        assert_eq!(result, Err(Errno::EPERM));
+        assert_eq!((attr.mtime, attr.ctime), (OLD, OLD));
+        let (_, attr, token) = change(&file, AttrChange::default(), &OWNER, token);
+        assert_eq!((attr.mtime, attr.ctime), (OLD, OLD));
+
+        let (result, attr, token) = change(&file, mode(0o600), &OWNER, token);
+        assert_eq!(result, Ok(()));
+        assert_eq!(attr.mtime, OLD);
+        assert!(attr.ctime >= start.unwrap());
+
+        // A given `mtime` does not become the `ctime`
+        let past = AttrChange {
+            mtime: Some(Time::seconds(1)),
+            ..AttrChange::default()
+        };
+        let (_, attr, token) = change(&file, past, &OWNER, token);
+        assert_eq!(attr.mtime, Time::seconds(1));
+        assert!(attr.ctime >= start.unwrap());
+
+        let token = file.release(token);
+        let _token = root.release(token);
     }
 
     /// Checks size and contents of `file`.

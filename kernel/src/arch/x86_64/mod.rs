@@ -14,5 +14,6 @@ pub mod idt;
 pub mod init;
 pub mod io;
 pub mod pit;
+pub mod rtc;
 #[cfg(all(not(test), not(feature = "library")))]
 pub mod smp;

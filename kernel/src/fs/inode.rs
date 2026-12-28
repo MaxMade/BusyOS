@@ -10,6 +10,8 @@ use core::{ffi::c_ulong, fmt::Display};
 
 use bitfield_struct::bitfield;
 
+use crate::kernel::time::NanoSeconds;
+
 /// Unique identifier of an inode within a single filesystem (`st_ino`).
 ///
 /// Inode numbers are only meaningful together with the filesystem that
@@ -291,6 +293,20 @@ impl Time {
     }
 }
 
+impl From<NanoSeconds> for Time {
+    /// The point in time `since_epoch` after the Unix epoch.
+    fn from(since_epoch: NanoSeconds) -> Self {
+        const NANOS_PER_SEC: usize = 1_000_000_000;
+        let nanos = usize::from(since_epoch);
+
+        // Neither cast cuts anything off
+        Self {
+            seconds: (nanos / NANOS_PER_SEC) as i64,
+            nano_seconds: (nanos % NANOS_PER_SEC) as u32,
+        }
+    }
+}
+
 impl Display for Time {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}s {}ns", self.seconds, self.nano_seconds)
@@ -494,6 +510,22 @@ mod tests {
 
         let max = Device::try_new(Device::MAX_MAJOR, Device::MAX_MINOR).unwrap();
         assert_eq!(max.new_encode_dev(), 0xffff_ffff);
+    }
+
+    #[test]
+    fn time_from_nanoseconds() {
+        let time = |nanos| Time::from(NanoSeconds::from(nanos));
+
+        assert_eq!(time(0), Time::seconds(0));
+        assert_eq!(time(2_000_000_000), Time::seconds(2));
+        assert_eq!(
+            time(1_798_465_559_999_999_999),
+            Time {
+                seconds: 1_798_465_559,
+                nano_seconds: 999_999_999,
+            }
+        );
+        assert!(time(usize::MAX) > Time::seconds(0));
     }
 
     #[test]

@@ -33,7 +33,7 @@ use core::{
 use crate::{
     fs::{
         AddressSpaceOps, FS_ALLOC, Folio, FolioOrder, FolioRange, FolioToken, FsAlloc, FsArc,
-        FsResult, Inode, IoToken, MappingToken, PAGE_SIZE, inode::Filesize,
+        FsResult, Inode, IoToken, MappingToken, PAGE_SIZE, current_time, inode::Filesize,
     },
     kernel::{
         btreemap::BTreeMap,
@@ -269,7 +269,8 @@ pub fn generic_read<T: MappingToken>(
 }
 
 /// Writes `buf` to `inode` at `pos`, and returns how much was written. Grows
-/// the file if needed; a gap before `pos` reads as zeros.
+/// the file if needed; a gap before `pos` reads as zeros. Sets `mtime` and
+/// `ctime`, unless nothing was written.
 ///
 /// # Errors
 ///
@@ -316,11 +317,15 @@ pub fn generic_write<T: IoToken>(
     // Only now, as a reader must not see the new size before the data
     if written > 0 {
         let end = (pos + written as u64) as i64;
-        let (mut attr, t) = inode.attr(token);
+        let (now, t) = current_time(token);
+        let (mut attr, t) = inode.attr(t);
         if end > attr.size.raw() {
             attr.size = Filesize::new(end);
         }
-        // TODO: mtime and ctime, once there is a clock
+        if let Some(now) = now {
+            attr.mtime = now;
+            attr.ctime = now;
+        }
         token = attr.release(t);
     }
 
@@ -357,7 +362,8 @@ fn write_to_folio<T: MappingToken>(
 /// # Implementing
 ///
 /// 1. Take the writers' lock of the inode.
-/// 2. Ask [`InodeOps::setattr`](super::InodeOps::setattr), then set the size.
+/// 2. Ask [`InodeOps::setattr`](super::InodeOps::setattr), then set the size,
+///    `mtime` and `ctime`.
 /// 3. Take the folios past the end out of the cache, after
 ///    [`invalidate_folio`](super::AddressSpaceOps::invalidate_folio), and zero
 ///    the rest of a folio the end lies in. That one stays as large as it is.

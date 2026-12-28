@@ -266,7 +266,7 @@ impl RFLAGS {
                 "push {}",
                 "popfq",
                 in(reg) self.0,
-                options(nostack)
+                // Not `nostack`: the value is passed over the stack.
             );
         }
     }
